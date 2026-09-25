@@ -67,6 +67,17 @@ them. Any form that needs one offers to make it, and comes back once it is
 made. It is the same network Harvester's dashboard makes under *Networks → VM
 Networks*, so it shows there too.
 
+## The list
+
+Each VM shows its address in full - with a button to copy it, how many more
+it has, and the network it is on - then its size and host on one line. A
+running VM also shows what it is using: CPU against its cores, memory against
+what it was given, and how fast it is reading from and writing to its disks.
+CPU and memory are its launcher pod's, from the metrics API; disk traffic is
+KubeVirt's own count, read from virt-handler on each node every half minute.
+What cannot be measured shows a dash that says why. The switch at the top
+shows the same as rows, one VM a line.
+
 ## A k3s cluster of VMs
 
 **＋ k3s cluster** makes a small k3s cluster from VMs here - for trying k3s,
@@ -79,6 +90,10 @@ follows the cluster coming up - VMs running, k3s answering, then its own
 Homestead at `http://<first address>:8088`. It can run k3s with Longhorn and
 Homestead (what a new install gets), k3s and Homestead on local-path storage,
 or k3s alone. The nodes' login is `ubuntu` with the password you chose.
+
+**Log** on the job shows each step it has taken, and each node's console as it
+installs - cloud-init, then k3s and what comes with it - where KubeVirt keeps
+a VM's console output (1.1 and later); elsewhere, open the node's console.
 
 **Cancel** on the job, while the cluster is still coming up, deletes its VMs
 with their disks and frees their addresses in IP addresses, after the cluster's
