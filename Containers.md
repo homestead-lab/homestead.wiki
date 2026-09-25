@@ -48,7 +48,9 @@ logs, console, edit - and:
 Storage can be restructured there: two volumes combined into folders of one, a
 folder split out to its own volume. When a path moves, Homestead offers to bring
 its data along - it stops the container, copies, and starts it again - and the
-old volume is kept until you remove it.
+old volume is kept until you remove it. A new volume is given the old
+location's owner and permissions, whether its data comes along or it starts
+empty, so an app that runs as its own user can still write to it.
 
 ## Updates
 
@@ -81,6 +83,13 @@ a container scaled to zero starts from, and *scheduled* ones a scheduled job's,
 so neither reads as unused. *Rollback* copies are
 the image a container had before its last update, kept so **Roll back** can
 return to it; **Forget** one and it becomes unused, to clean up like the rest.
+
+On Harvester the page also lists **VM images** - the cloud images VMs are
+made from. Each is downloaded once and kept as a Longhorn backing image, with
+a copy on every node whose disks were made from it; the table says how big
+each is, which nodes hold a copy, and which VMs' disks came from it. An image
+nothing was made from can be deleted there; one a disk came from stays, since
+the disk keeps reading from it.
 
 ## Groups
 
