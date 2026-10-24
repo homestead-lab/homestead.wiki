@@ -127,7 +127,7 @@ Tools come in three classes:
 | `get_container_settings` | A container's settings as Edit shows them; priority may be group, for an app that follows its group's tier | `read` | read |
 | `list_events` | Kubernetes' recent events for a container or VM, newest first | `read` | read |
 | `get_container_logs` | A container's last lines of output (at most 500) | `logs:read` | read |
-| `get_container_diagnostics` | Owned pods, restarts, current and last exit details, and current/previous logs, including crash loops | `logs:read` | read |
+| `get_container_diagnostics` | Owned pods, restarts, current and last exit details, and current/previous logs, including crash loops, with the restarts Homestead kept and why each happened | `logs:read` | read |
 | `run_container_command` | Ask an administrator to approve an exact argument array in one app container; bounded output and execution time | `containers:manage` | destructive |
 | `deploy_options` | What a new container can use: storage classes, networks, hosts, hardware, addresses | `read` | read |
 | `search_app_store` | Apps the App Store offers, by name or category | `read` | read |
@@ -167,14 +167,14 @@ Tools come in three classes:
 | `rebalance_containers` | Moves containers as preview_container_rebalance reviewed them: settings {moves, review_token, restart: true, exclude}, or {picks, review_token, restart: true} for chosen moves, which stop at the first that does not go | `containers:manage` | change |
 | `get_uptime` | Each app's and VM's uptime check and how it has answered | `read` | read |
 | `set_uptime_check` | How an app or VM is checked: settings {kind, ns, name, mode (auto, tcp, http, off), port, path} | `containers:manage` | change |
-| `set_outage_actions` | What to do when an app or VM is down: settings {kind, ns, name, actions {restart {after_min, max}, webhook}} | `containers:manage` | change |
-| `test_outage_webhook` | Sends a test call to the webhook an app's or VM's outage actions would call: settings {kind, ns, name, webhook} | `containers:manage` | change |
+| `set_outage_actions` | What to do when an app or VM is down: settings {kind, ns, name, actions {restart {after_min, max}, webhook, format (generic, ntfy, gotify), lan (admins only)}} | `containers:manage` | change |
+| `test_outage_webhook` | Sends a test call to the webhook an app's or VM's outage actions would call: settings {kind, ns, name, webhook, format}; an admin approves it | `containers:manage` | change |
 
 ### Schedules
 
 | Tool | What it does | Scope | Class |
 |---|---|---|---|
-| `list_schedules` | Scheduled jobs (CronJobs) and when they last ran | `read` | read |
+| `list_schedules` | Scheduled jobs (CronJobs) in every namespace: when they last ran, how that run ended, a run that did not happen, and the next run | `read` | read |
 | `save_schedule` | Creates or changes a scheduled job: name, image, command, schedule (cron, UTC) and suspend | `containers:manage` | change |
 | `run_schedule` | Runs a scheduled job once, now | `containers:manage` | change |
 | `delete_schedule` | Asks to delete a scheduled job | `containers:manage` | destructive |
@@ -235,6 +235,8 @@ Tools come in three classes:
 | `rebuild_volume` | Rebuilds missing copies of a detached volume now | `storage:manage` | change |
 | `preview_storage_rebalance` | Which volume copies would move to even out the disks; exclude: volumes to leave alone | `read` | read |
 | `rebalance_storage` | Moves volume copies as preview_storage_rebalance planned: settings {moves, review_token, exclude} | `storage:manage` | change |
+| `preview_volume_copy_move` | Where a Longhorn volume's copies are, and which would move to disks with these tags (comma-separated), e.g. nvme | `read` | read |
+| `move_volume_copies` | Moves the copies as preview_volume_copy_move planned, while the volume stays in use: settings {volume, disk_tags, node_tags, review_token} | `storage:manage` | change |
 | `remove_old_volume_copy` | Asks to delete the data a storage-class move left behind | `storage:manage` | destructive |
 | `list_cached_images` | Container images pre-pulled onto the hosts | `read` | read |
 | `prepull_image` | Pulls an image onto hosts ahead of time, so an app starts fast; nodes to limit which | `storage:manage` | change |

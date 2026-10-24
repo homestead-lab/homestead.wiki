@@ -16,6 +16,18 @@ shows Update instead and Diagnostics is in the **⋯** menu.
 Refresh to collect new evidence; a stopped app needs to be started before
 Kubernetes can provide pod diagnostics.
 
+Kubernetes keeps only the latest exit, so **Restarts kept** in Diagnostics holds
+why the app restarted before: "Restarted 3 times in 24 h · last: ran out of
+memory (limit 512 MiB)", then each restart with its time and reason - ran out of
+memory, failed its liveness check, crashed, its host restarted or went away,
+evicted, updated to a new image, restarted from Homestead or by its outage
+action - and the last 50 lines it printed before a restart. Homestead notes them
+as it looks at the cluster, about every 20 seconds, so several restarts between
+two looks are one entry that says how many; it keeps the newest 20 per app, for
+30 days, on its data volume. The record is the app's own: an app deployed again
+under the same name starts with an empty one. Apps only: pods in the system namespaces
+are not recorded.
+
 Administrators can expand **Run a command** to inspect a running container.
 Review the exact command and target before running it. Commands use the
 container's permissions, can change its data, and may return secrets. They
@@ -32,9 +44,12 @@ people start from the [App Store](App-Store) instead, which fills all of that in
 from the app's template, or [import](Importing) one from Unraid or a Compose
 file.
 
-Passwords, tokens and keys - a field the form masks, or a variable named like
-one (`*_PASSWORD`, `*TOKEN*`, `*SECRET*`, `*API_KEY*`, `*PEPPER*` and so on) -
-are kept in a Secret named `<app>-env`, not in the Deployment. The container
+Passwords, tokens and keys - a field the form masks, a variable named like
+one (`*_PASSWORD`, `*TOKEN*`, `*SECRET*`, `*API_KEY*`, `*PEPPER*` and so on), a
+value with a password or token in it (`postgres://user:pass@db`,
+`https://hooks.example.com/x?token=...`), or a value the Secret already holds
+under a variable you renamed - are kept in a Secret named `<app>-env`, not in
+the Deployment. The container
 reads them with `secretKeyRef`; **Edit** shows them as ordinary variables, typed
 blind, and saving puts changes back in the Secret. A container saved before
 this moves its values over the next time it is edited. The Secret is deleted
@@ -129,6 +144,72 @@ its data along - it stops the container, copies, and starts it again - and the
 old volume is kept until you remove it. A new volume is given the old
 location's owner and permissions, whether its data comes along or it starts
 empty, so an app that runs as its own user can still write to it.
+
+### Apps applied by Flux or Argo CD
+
+Flux and Argo CD put back what git says at their next sync, usually within ten
+minutes. So when one of them applies an app - Homestead reads the labels Flux
+and the annotation Argo CD leave on it, or your own **Updated elsewhere** mark -
+the **Edit** and **Move** reviews say so before you save:
+
+> Flux applies this app (Kustomization flux-system/apps). This change lasts
+> until Flux next applies it. To keep it, change it in git.
+
+You can still save: trying a change here and then committing it is fine.
+**Rename** asks for one more tick, "Flux will bring back the old name": a
+rename makes the app under its new name and removes the old one, and Flux then
+brings the old one back, so you would have two copies. Rename it in git
+instead. An AI agent renaming such an app has to say the same, with
+`confirm_managed: true`.
+
+#### Is Flux applying it?
+
+A note that says "change it in git" is only half the story if Flux has
+stopped applying what is in git - after a bad commit, an expired deploy key or
+a missing Secret. So Homestead also reads each Kustomization and HelmRelease,
+once a minute:
+
+- **An app's details** (open its row on Containers) show what applies it,
+  whether that is Ready, the revision it last applied (`main@a1b2c3d`, or a
+  chart and its version), when it last tried, and Flux's own message when it is
+  not Ready.
+- **System › Cluster** has one GitOps line, for example "2 Kustomizations,
+  6 HelmReleases: all ready", and lists any that are not Ready.
+- **An alert** (Degraded) is raised when one has not been Ready for 10 minutes,
+  and cleared when it is again. Flux's message is on the Cluster page, not in
+  the alert, since it can name repositories and Secrets. A suspended one is shown
+  as suspended and never alerts: someone paused it on purpose.
+
+This only reads; Homestead does not reconcile, suspend or change Flux objects.
+Argo CD's Applications are not read.
+
+#### Copy as YAML for git
+
+The edit review has **YAML for git**: the change as a patch, with only the
+fields it sets, under the app's kind, name and namespace. **Copy as YAML for
+git** puts it on the clipboard; paste it into a kustomize patch, or set the same
+fields in the app's manifest. Containers, environment variables and volumes are
+listed by name, so the patch merges into the ones there; one you removed is
+marked `$patch: delete`. Homestead's own bookkeeping - update history, the
+digests it last ran, restart stamps - is left out; settings you chose, such as
+the group or logo, stay in. Services and volumes are not in it.
+
+Secret values are moved out of the YAML, as well as Homestead can tell them:
+a variable it keeps in the app's own Secret (a masked field, a name that looks
+like a password or token, or one the Secret already holds, even under a new
+name) and any value with a password or token in it (`postgres://user:pass@db`,
+`https://hooks.example.com/x?token=...`) appear as a `secretKeyRef` to that
+Secret, with the `homestead.io/env-secret` annotation a save adds. It is a
+heuristic: check the YAML before committing it to a public repository.
+
+That Secret (`<app>-env`) exists only once Homestead has saved the app, and
+never in git. If Flux applies the app, create the Secret in git first - for
+example encrypted with SOPS - with the keys the review lists, or save the app
+here first. Otherwise the pod cannot start.
+
+On **Image updates**, an app Flux or Argo CD updates has the same button: the
+new `image:` line for each container, pinned to the new digest when only what
+the tag points at moved.
 
 ### Start and scale capacity checks
 
@@ -406,6 +487,41 @@ so neither reads as unused. *Rollback* copies are
 the image a container had before its last update, kept so **Roll back** can
 return to it; **Forget** one and it becomes unused, to clean up like the rest.
 
+An update keeps one previous image per container for Roll back; the one before
+it becomes unused. Unused images stay on every host that ran them until they
+are cleaned, or until a host's image disk is 85% full and its kubelet removes
+some. Two ways clear them from every host at once:
+
+- **Clean all unused** reviews every unused image - its size, the hosts that
+  hold it and how long it has been unused - and removes them all after you
+  type CLEAN. It removes exactly what the review listed: if anything changed
+  since, it asks you to review again.
+- **Automatic clean-up** (off until an admin turns it on) removes images that
+  have been unused for a number of days, 14 by default, checking every hour on
+  the leader. Days count from when Homestead first saw an image unused, since a
+  host doesn't record when an image was last used. The page shows its last run.
+
+Neither ever removes a running image, a stopped app's or scheduled job's image,
+a stopped VM's container disk (a VM pool's or replica set's at zero too),
+the image of a job or app waiting for its pods (a suspended or retrying Job,
+a DaemonSet on no host, a Deployment that cannot start its pods), the container
+disks a Harvester VM template or a VM snapshot boots from, an image a CDI import
+pulls through the host (`pullMethod: node`), a Roll back copy, or Harvester's
+and Kubernetes' own images. An image removed is pulled again if something needs
+it later.
+
+If a record that says which images are in use can't be read - a Roll back note
+or a template that is malformed, or a VM pool list Homestead may not read -
+every image is kept and tagged *unreadable* with the app it belongs to, and
+nothing is cleaned up until it is fixed. An image's unused days keep counting
+from when it was first seen unused; they don't start again once the record is
+fixed. Reading VM pools, replica sets, VM templates, VM snapshots and CDI's
+scheduled imports needs read-only `get` and `list` on `virtualmachinepools`,
+`virtualmachineinstancereplicasets`, `virtualmachinetemplateversions`,
+`virtualmachinesnapshotcontents` and `dataimportcrons`; Homestead adds them to its own role when
+it starts, or apply the release's `deploy/rbac.yaml` (see
+[updating](Installing-Homestead#updating-homestead)).
+
 On Harvester the page also lists **VM images** - the cloud images VMs are
 made from. Each is downloaded once and kept as a Longhorn backing image, with
 a copy on every node whose disks were made from it; the table says how big
@@ -444,12 +560,15 @@ Monitoring says why, until another is chosen. None of this restarts the app.
   an automatic update watches the app itself and rolls the image back if it
   stays down, and a restart then would read as the update failing. A VM is
   rebooted cleanly, and only while it is monitored on a port you chose.
-- **Call a webhook**: an HTTP POST of JSON when it goes down, comes back, is
+- **Call a webhook**: an HTTP POST when it goes down, comes back, is
   restarted or runs out of tries, and when an automatic update of it finishes or
-  is rolled back. Besides its fields (`event`, `kind`, `namespace`, `name`,
-  `state`, `since`, `error`, `detail`, `at`) it carries a sentence as `text`,
-  `content` and `message`, which Slack, Discord and Home Assistant show as it is.
-  **Send a test** sends one now.
+  is rolled back. **Format** is Generic JSON (fields `event`, `kind`,
+  `namespace`, `name`, `state`, `since`, `error`, `detail`, `at`, and a
+  sentence as `text`, `content` and `message`, which Slack, Discord and Home
+  Assistant show as it is), **ntfy** or **Gotify**. Once saved, the address
+  shows only up to its host, the rest as `(hidden)`, and a LAN address needs
+  an admin's **Allow a LAN address**. **Send a test** (admins) sends one now. More in
+  [Alerts and PWA notifications](https://github.com/homestead-lab/homestead/blob/main/docs/notifications.md#outage-webhooks).
 
 ## Logos
 
@@ -516,6 +635,34 @@ at the next stop time. A time missed while Homestead was not running (by more
 than half an hour) is skipped, not done late. A stop or start that could not be
 done raises an alert until the next one works. Homestead itself cannot be put
 on a schedule. VMs have the same, in their own menu.
+
+## Scheduled jobs
+
+**Schedules** lists the CronJobs in every namespace, Homestead's own first: an
+app's nightly backup applied by Flux or Helm sits beside the ones made here.
+Each row says when it last ran and how that run ended - succeeded, failed (with
+Kubernetes' reason), running, never run - and when it last succeeded, from the
+Jobs it started. **did not run** means a run it was due to start has not started
+15 minutes after its time. When the Jobs cannot be read the result is
+**unknown**, and the page says why; it is never shown as fine.
+
+Only the CronJobs Homestead made in its own namespace can be edited or deleted
+here, and Run now works in its own namespace only. The rest are read-only and say
+where they came from: **Applied by Flux**, **Longhorn recurring job**, or who
+manages them. For CronJobs in other namespaces Schedules shows their health only
+- name, schedule, last run, result and its reason code - never their image,
+command or volumes, which can carry a password; alerts name the job and the time.
+
+A failed run raises an alert until a run succeeds - a run in progress, or the
+failed run's Job removed by Kubernetes, keeps it - and a run that did not
+happen, until one starts (a long run still going is late, not missed); see
+[Notifications](Settings#notifications). A job that runs more
+than once an hour alerts only after 30 minutes without a success. Paused
+CronJobs are not watched, nor Longhorn's recurring jobs: their backups and
+snapshots alert in Data protection. A CronJob with no time zone runs on the clock
+of the cluster's controller, which Homestead cannot see; it is counted late only
+when it is late on every clock its last run fits, and not judged before its
+first run.
 
 ## Groups
 
@@ -619,6 +766,47 @@ their data are retained. Init containers and managed references stay as they are
 
 Each is a preference (steer, but start anyway) or a requirement (wait rather
 than break it). The editor warns when a rule cannot be met.
+
+### Starts after
+
+**Starts after** (in Edit → Placement) names the apps this one needs, a
+database say. Each time a pod of the app starts, it first waits until those
+apps answer on their Service, then starts. Choose each app and, where it
+listens on more than one port, the port to wait for. **Wait up to** sets how
+long (30 seconds to 60 minutes, 5 by default), and **If it never comes up**
+whether it then starts anyway or keeps waiting.
+
+- **What counts as a start:** every new pod of the app, whatever made it: a
+  cold boot after a power cut, a host restart or drain, an update, a move, a
+  scale-up, a Flux reconcile once the lines are committed, and the starts
+  Homestead makes. When several apps' power schedules start them in the same
+  minute, the ones others need go first.
+- **What it doesn't cover:** a container restarting inside a pod that is
+  already running, and an app it needs going away later. It does not stop the
+  app then.
+- **Saving it restarts the app once**, because the wait is a small first step
+  in its pod (an init container). Saving the same setting again restarts
+  nothing. Edit's review says so before anything is saved.
+- **Refused when saved:** a loop between apps (Edit names it, "a cycle: app-1
+  → app-2 → app-1"), an app with no Service and TCP port that can show it is
+  ready, and a pod that can't use cluster DNS. Homestead itself, its helpers and
+  system apps can't wait for other apps; other apps can start after Homestead.
+- **Apps Flux or Argo CD applies** are never changed. Edit shows the lines to
+  commit where they are applied; **Show the lines to commit** gives them for the
+  apps you chose. Until they are committed, Architecture draws the link dashed.
+- **While it waits,** the app's row says **Waiting** and its details say for
+  what and for how long ("Waiting for app-2 (3 min of 5 min)"). If it started
+  anyway, its details say when and without what, and an alert says so until it
+  next starts with everything it needs. **Start** on an app says which of the
+  apps it needs are stopped, and how long it will wait for them.
+- A wait longer than 10 minutes can show an update as "not progressing" in
+  Kubernetes; it carries on once the app it waits for is up.
+- **A start gate changed outside Homestead** (kubectl, say) is named on the
+  app's details and in an alert; **Put the start gate back** in Placement
+  renders it from the setting again, restarting the app once.
+
+The setting, the routes and the gate are described in the
+[reference](https://github.com/homestead-lab/homestead/blob/main/docs/reference.md#start-order).
 
 ### Moving between hosts
 
@@ -951,6 +1139,11 @@ node answering for it, and an address no connection reaches is outlined in
 red with the reason (see [Address map](Networking#address-map)).
 Each node lists its own address and the VIPs it answers for; hovering a node
 highlights its addresses, and hovering an address highlights its node.
+
+An app that [starts after](#starts-after) others has an arrow to each of them,
+pointing to the app it waits for, dashed while its start gate is not committed
+yet, and says "after app-2" on its
+card (on a phone, where the lines are not drawn, that is all there is).
 
 A volume no container, VM or scheduled job references is **disconnected**. Those
 retained and old volumes are hidden by default; **Show disconnected** reveals a

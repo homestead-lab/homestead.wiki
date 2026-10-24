@@ -135,24 +135,113 @@ still be going ([Settings](Settings#when-a-host-comes-back)).
 
 Files deleted inside a volume leave their space allocated in Longhorn until
 the filesystem is trimmed. Media, databases and VM disks can hold far more
-than their files use. So Homestead sets up **homestead-weekly-trim** for every
-volume: Saturdays at 04:00 UTC, in the default group and in every group a
-volume is in, kept in step as groups come and go.
+than their files use. So Homestead trims **every attached volume** itself,
+once a week: Saturdays at 04:00 UTC, one volume at a time, as a job in the
+job tray.
 
-- You can change its schedule, and your change is kept.
-- If you delete it, it isn't made again.
-- If you already have a trim job for the default group, Homestead doesn't add
-  a second.
-- Its **Run now** trims every volume at once.
+- Longhorn trims a volume only while it's attached. A detached volume (a
+  stopped app's) is skipped and named; the first weekly run that finds it
+  attached trims it.
+- A VM disk has no filesystem Longhorn can trim, so it is skipped and named
+  too.
+- The job ends with what it did: "Trimmed 12 volumes, skipped 4 (3 detached,
+  1 VM disk)", then which volume failed and Longhorn's answer, if any.
+- If an attached volume fails to trim, the Dashboard says so, naming the
+  volume and Longhorn's answer, until the next run trims it. Skipped volumes
+  never raise anything.
+- **Data protection › Housekeeping** shows the last run, **Run now** (trims
+  every attached volume now) and the switch that turns the weekly trim off.
 - A single volume's snapshot panel has **Trim now**.
+- If you have a trim job of your own for the default group, Homestead's
+  doesn't run as well.
 
-Longhorn trims a volume only while it's attached. A stopped app's volume is
-trimmed the next time it runs.
+Earlier releases made a Longhorn recurring job, **homestead-weekly-trim**,
+for this. Homestead removes it once, if it is as Homestead left it. If you
+changed its schedule or groups, it is yours: it stays, and Homestead's own
+weekly trim is off; to use Homestead's instead, delete that job and turn the
+weekly trim on under Housekeeping. If you had deleted it, Homestead's weekly
+trim starts off; turn it on there. After the update, Homestead's first run is
+the next Saturday's.
+
+### Clashes, and the week ahead
+
+Longhorn does not stagger its jobs. Two backups of a volume at once, or a
+trim while a volume is backed up, slow each other down and can fail. So
+Homestead looks at the coming week: a trim or a backup that starts in the
+same minute as a backup on a volume they share is a **clash**, and one that
+starts within half an hour of it is **close**. A snapshot during a backup is
+fine, and is not reported. A host OS update window that may restart hosts, or
+an app's scheduled stop, while a backup of its volumes runs is also **close**
+("host node-2 may restart during backup nightly", "app db stops during its
+backup nightly"): a backup runs as long as its last run took, or half an hour.
+Only clashes reach the Dashboard.
+
+A clash shows on the Dashboard's health suggestions ("1 schedule clash this
+week"), and its **Review** opens **Containers › Schedules › This week**: every
+run in the next seven days, by day and in your own time - Longhorn's jobs,
+CronJobs, power schedules, the host OS update window, and the maintenance
+window when an app updates itself in it - with the clashes first. A job that
+runs more than six times a day is one "runs all day" line. Anything Homestead
+could not read, a schedule included, is named at the top, so a quiet week is
+never one it did not see. To fix a clash, move one of the two jobs here.
 
 A snapshot or backup job whose last run failed, or backup jobs with no
 backup target (or one that cannot be reached), make the cluster
 **degraded** on the Dashboard and raise an alert. Its **Review** button leads
 here.
+
+## Consistent snapshots
+
+A snapshot taken while an app writes is **crash-consistent**: it holds the
+volume as a sudden power cut would have left it. Longhorn syncs the volume
+first, but a write can still land between the sync and the snapshot. Apps
+recover from that, as they do from a power cut, but a half-written file can
+end up in the copy.
+
+Longhorn 1.7 and later can do better. For the moment of each snapshot it
+**freezes the volume's filesystem**, takes the snapshot and thaws it. Writes
+wait, usually for under a second, and the snapshot holds the files as they
+were at one instant. Every backup is made from a snapshot, so backups are
+consistent too. It covers Longhorn's own scheduled jobs as well as
+Homestead's snapshots, backups and the snapshots taken before an automatic
+update.
+
+**Consistent snapshots** on **Data protection** shows whether it is on, and
+what each volume does:
+
+- **Freeze filesystems for snapshots** turns it on or off for the cluster
+  (Longhorn's `freeze-filesystem-for-snapshot` setting). An admin reviews the
+  change first. It stays off until you turn it on: Homestead doesn't turn it
+  on by itself, on new clusters or on existing ones.
+- **Per volume**, a volume can follow the cluster, always freeze or never
+  freeze (its `freezeFilesystemForSnapshot`).
+- Some volumes are never frozen. Block volumes, such as VM disks, and shared
+  (RWX) volumes have no filesystem on the host to freeze, so Longhorn syncs
+  them instead. V2 volumes are never frozen.
+
+The trade-offs:
+
+- Writes pause while the filesystem is frozen. Under very heavy writing, the
+  freeze itself can take longer.
+- If a freeze fails, Longhorn fails that snapshot rather than take it
+  unfrozen. The job or the snapshot says so.
+- Longhorn ships it off because on kernel 5.17 or older, a volume that fails
+  in the middle of a freeze can leave its filesystem stuck until the host
+  restarts. The section names any Longhorn host on such a kernel, and turning
+  it on then needs an extra tick; setting one volume to always freeze asks
+  first. Longhorn recommends ext4 or XFS.
+- If Longhorn's chart sets the value too, applying the chart again puts the
+  chart's value back. The section says so when that's the case.
+
+Each change carries the `homestead.io/changedBy` mark
+([What Homestead changes](What-Homestead-changes)), and the section says who
+made the setting and each override what it is, or that it was changed
+outside Homestead. On Longhorn older than 1.7 the section says the freeze
+isn't available.
+
+A database still does best with its own dump or checkpoint. A frozen
+filesystem has no half-written files, but a database may still hold work in
+memory; it recovers from that as it would from a power cut.
 
 ## Restore tests
 
@@ -193,7 +282,81 @@ A larger destination restores at the original size first, then expands after
 the data is healthy. Its class must allow expansion. If filesystem resizing
 needs a mount, the job says that it will finish when the volume is next used.
 Point the app at the restored volume (**Edit** on its container), or
-restore under the original name once the old volume is deleted.
+restore under the original name once the old volume is deleted - or let
+**Restore into app** do it.
+
+### Restore into app
+
+When the backed-up volume is used by one Deployment, its backups also have
+**Restore into app**. The review shows the app, where the volume is mounted,
+the steps, and how long the old volume will be kept. If the app mounts other
+volumes too, it says so: only the chosen one is restored, so a database and
+its files may no longer match. Homestead then:
+
+1. restores the backup into a new volume, while the app keeps running - Block
+   or Filesystem as the old one is, at its size if it grew after the backup;
+2. stops the app;
+3. points only the mount that used the old volume at the new one - and only
+   if nothing else changed the app while it was stopped;
+4. starts the app;
+5. waits until it is ready and answers its uptime check (or stays ready for
+   two minutes when it has no check).
+
+**Swapping back on its own.** If the app does not come up on the restored data
+- not ready within 10 minutes, or no answer within 5 minutes of being ready -
+Homestead **swaps it back** to the volume it ran on, and the job fails saying
+why. Once it was ready, a failed check must last **60 seconds** before it
+counts: one pod restarting, or a scale by hand, does not move the app's data.
+If swapping back itself meets an error, it is tried again for up to 10
+minutes; after that the app is started again, and the job says which volume it
+points at (or, if even that fails, that it is stopped and how to start it).
+The restored volume is then kept for you to look at. A failure before the swap
+starts the app again unchanged, and cancelling after the swap is a swap back.
+
+A StatefulSet, a DaemonSet, a volume more than one app uses, a pod that
+belongs to nothing Homestead can stop, and Homestead's own data cannot be
+restored this way yet: restore into a new volume instead. An app Flux or
+Argo CD applies needs the notice accepted, because its next sync puts the old
+volume back.
+
+While a restore into an app runs, the volumes it uses are held: changing the
+storage class of either, rolling either back to a snapshot, restoring another
+backup under either name, and deleting either are refused until it finishes.
+
+### Previous volumes
+
+The volume an app was moved off is its **previous volume**, listed under
+**Previous volumes** on this page with **Swap back**, **Keep** and **Delete**.
+**Swap back** is the same job the other way round, with its own review.
+
+**Keep for**, beside the list (admin), sets how long they are kept: **7 days**
+by default, 1 to 90 days, or **until deleted** (0). Choosing a shorter time
+asks first and says how many become due. Then:
+
+- a day before a previous volume goes, an alert (Warnings) says it will be
+  deleted tomorrow;
+- nothing is deleted less than **24 hours** after that alert - even after
+  Keep for was shortened, or the cluster was off past the date;
+- **Keep** (operator) stops the expiry until someone deletes it; **Let it
+  expire** (admin) starts it again, with a new day's notice;
+- a previous volume something mounts again is no longer kept for deletion,
+  and an alert says so;
+- one a job is using, or a Keep or Swap back made a moment before, is never
+  deleted.
+
+If Homestead's settings have **never been saved**, the 7-day default applies.
+If they **cannot be read** when the hourly check runs (the cluster does not
+answer, or the saved value is not valid), nothing is deleted that hour; it
+tries again the next.
+
+Homestead keeps its own record of which volumes these are, by name and uid; a
+label on a claim alone never makes one expire, and a claim made again under
+the same name is never taken. An expired volume is deleted the way **Delete**
+does it, data included - except one whose volume is set to **Retain**, which
+Homestead leaves alone; its alert says it could not be deleted, and why (as it
+does for one still attached). If Flux or an **Edit** puts the app back on its
+previous volume, the volume it left is kept as the previous one instead.
+Backups of either volume are never touched.
 
 ### Rolling back to a snapshot
 
@@ -220,3 +383,17 @@ so Homestead:
 The job tray follows each step. If the volume will not let go, nothing is
 changed and everything starts again. Homestead's own data cannot be rolled
 back from Homestead, as that would stop it part-way.
+
+Rolling back and **Trim now** go through Longhorn's own API
+(`longhorn-backend`, port 9500). Homestead checks that it answers before it
+stops anything, and refuses with the reason if it does not. If Longhorn's API
+fails part-way, before the revert, the job ends there: the volume is let go
+and everything starts again; the message says whether the revert may have
+happened and names the `before-rollback-…` snapshot. A brief connection failure
+is tried again, up to three times, a few seconds apart. If the revert itself
+gets no answer, Homestead waits until Longhorn's engine shows whether it
+happened. If that cannot be told, the volume stays in maintenance mode and the
+app stays stopped, so it never starts on a half-reverted volume; the job says
+what to check and how to let go of the volume. Once the revert has been sent, **Cancel** is refused until it is confirmed. Longhorn 1.13's chart fences
+its manager in with network policies; where any policy does, Homestead keeps a
+narrow policy of its own beside them ([What Homestead changes](What-Homestead-changes)).
