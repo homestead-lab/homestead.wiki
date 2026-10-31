@@ -179,9 +179,22 @@ once a minute:
   and cleared when it is again. Flux's message is on the Cluster page, not in
   the alert, since it can name repositories and Secrets. A suspended one is shown
   as suspended and never alerts: someone paused it on purpose.
+- **Reconcile now** (admins, in the app's ⋯ menu) asks Flux to apply the app
+  again straight away, instead of at its next interval: it sets
+  `reconcile.fluxcd.io/requestedAt` on the Kustomization or HelmRelease, as
+  `flux reconcile` does. Flux applies the revision it last fetched; a commit
+  pushed since waits for its GitRepository's next check (`flux reconcile
+  --with-source` fetches first). A HelmRelease that has used up its retries
+  needs `flux reconcile helmrelease --reset`. The review names every app that
+  one applies, since Flux applies them all. The dialog then follows Flux until
+  it has taken the request and shows the result; the app's details say
+  "waiting for Flux" until then. It is not offered for a suspended one, and the
+  audit log (`audit.jsonl`) records who asked. Apps are matched as Deployments,
+  so a StatefulSet or DaemonSet Flux applies has no Reconcile now.
 
-This only reads; Homestead does not reconcile, suspend or change Flux objects.
-Argo CD's Applications are not read.
+Apart from Reconcile now, this only reads: Homestead does not suspend, resume
+or change Flux objects. Argo CD's Applications are not read.
+
 
 #### Copy as YAML for git
 
@@ -481,11 +494,13 @@ the registry gives. Kubernetes itself reports no more than "Pulling".
 node's largest ones, so Homestead asks each node's containerd for all of them
 (a short scan, again whenever the last is over fifteen minutes old) and keeps
 the answer, adding anything pulled since. **Clean up** removes an image nothing
-uses. *Active* images are what running containers use; *stopped* ones are what
-a container scaled to zero starts from, and *scheduled* ones a scheduled job's,
-so neither reads as unused. *Rollback* copies are
-the image a container had before its last update, kept so **Roll back** can
-return to it; **Forget** one and it becomes unused, to clean up like the rest.
+uses. A *running* image is what running containers use. An image also stays
+while something not running yet will start from it, and the Retention column
+says which: *Job paused* or *Job waiting*, *scaled to zero* or *no pods yet*
+for an app, *scheduled job*, *stopped VM*, *VM pool at zero*, *VM template*, *VM snapshot*, *disk
+import* or *scheduled import*. An app or VM is a link to its page. An import from an OpenShift image stream is\nnot read, so it keeps every image and says *image stream not read*. *Roll back* copies are the image a container had before its last
+update, kept so **Roll back** can return to it; **Forget** one and it becomes
+unused, to clean up like the rest.
 
 An update keeps one previous image per container for Roll back; the one before
 it becomes unused. Unused images stay on every host that ran them until they
@@ -611,13 +626,16 @@ an error, a request ID, a user - or, from a container's menu, in that app's
 alone. Choose how far back (15 minutes to 24 hours); matches come newest first,
 with what matched marked, and each opens that app's live logs. **Match case**
 and **Regular expression** are options (an expression that repeats a repeating
-group is refused, as it can take ages to run).
+group is refused, as it can take ages to run, and any expression gets 10
+seconds of matching per search: when they run out, the newest lines already
+checked are shown and the search names the apps it searched only in part).
 
 It asks Kubernetes for each running pod's logs, so it reaches back only as far
 as each pod still holds them; lines from pods since replaced are not searched.
 It reads up to 60 containers, 2 MB from each, and shows up to 500 matches - and
 says when it reached any of those, or could not read a pod. One search runs at a
-time.
+time. To be told when a search matches too often, save it as a
+[log alert](Log-alerts).
 
 ## Schedules
 
@@ -853,8 +871,26 @@ one copy, not pinned to its host, not on host-local storage, and only to hosts
 its hardware and placement rules allow. An app reading its volumes locally
 moves only to a host that holds a copy of them. An operator's review leaves out
 apps only an admin may change, as Move does, and the job checks again before
-each move. The review lists what was left out and why. The job moves one
-container at a time, waits until it runs on its new host, and stops if one
+each move.
+
+When the one host that would even things out runs something an app is kept
+apart from, that one moves first, to another host it may run on, and the app
+follows into the room it leaves - only when the two moves together are worth
+their restarts. Both rows say so.
+
+**Not moved** gives a reason for every app that could move but does not: no
+other host it may run on (with each host's reason - no Coral, no iGPU, no copy
+of its volumes, a standby host), kept apart from what runs there, or no move of
+it worth a restart, with how far apart the hosts would be after it. Apps too
+small to shift a host are listed together.
+
+The **Volume copies** step can follow the container moves: with **Move a copy
+of each moved container's volumes to its new host** on (the default), a
+container moving to a host with no copy of its volumes takes one with it,
+moved from a host it is not attached to, so its reads stay local. Off, its
+volumes stay where they are. The job moves one
+container at a time - its image pulled onto the new host first, as Move does,
+so a host already holding it does not win - waits until it runs on its new host, and stops if one
 does not come up within ten minutes; cancelling stops after the current one. The review
 holds for ten minutes, and an app edited after it is skipped.
 
