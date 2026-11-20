@@ -80,14 +80,15 @@ hours, through the same short-lived helper disk set-up uses, and the node's
 - whether it needs a restart to finish an update, and any failed services;
 - whether its clock is synchronised.
 
-**Install updates** runs the host's own package manager (apt, dnf or zypper)
-detached on the host, followed in the job tray; workloads keep running. A kernel
-update then asks for a restart, which **Host actions** does with its drain
-review. Security updates, a restart needed, failed services and a root
+**Install N updates…** opens the OS updates review for this host, the same one
+as a row's **Update…** in **Nodes → OS updates** (below): it holds automatic
+updates while the run goes, waits while another run is on, and says what the
+restart checks would say. The host's own package manager (apt, dnf or zypper)
+installs the updates, followed in the job tray; workloads keep running. Security updates, a restart needed, failed services and a root
 filesystem over 90% are also [notifications](Settings#notifications), and the node's card shows a
 **host OS** chip.
 
-#### Every host at once
+#### Several hosts, or all of them
 
 **Nodes → OS updates**, also available through **Settings → Updates → Host updates → Manage host updates**, updates every host, one at a time - now, or in a weekly
 window (days and an hour, in your browser's time zone). Each Ready host in
@@ -98,25 +99,53 @@ through disruption budgets, restarted, and uncordoned once it is Ready and its
 Longhorn volumes are healthy. Only then is the next host touched.
 
 - A restart the review refuses - running VMs, the cluster's only etcd member,
-  or a volume whose only healthy copy is on that host (unless the settings
-  accept that) - is skipped: the host keeps its updates and is listed as
-  needing a restart, and the run goes on.
+  a volume whose only healthy copy is on that host (unless the settings accept
+  that), or anything that would keep the host from draining - is skipped: the
+  host keeps its updates and is listed as needing a restart, with the reason,
+  and the run goes on. The review's **Before draining** ticks are a person's
+  to make, so a host with one waits, in **Update every host** and the weekly
+  window too. Its row then offers **Restart…**, which opens the Host actions
+  review.
+- What may clear by itself gets up to 15 minutes first, as copies rebuilding do:
+  a check that could not read, engines Longhorn still lists on a host they have
+  left, and orphan records being removed.
 - A failed install stops the run before the next host.
-- **Stop after this host** finishes the host in hand first.
+- **Stop after this host** finishes the host in hand first. A host waiting for its
+  restart isn't restarted: the run ends at once, and that host keeps what it
+  installed and waits for you.
 - The run is kept on disk, so it carries on if Homestead itself is moved off a
   host it drains; a restart cut short that way is tried once more.
 - **Restarts: Never** installs updates without restarting anything.
+- A run whose job can't be made - another job refuses it, say - does not start.
+  A weekly window that is skipped this way raises an alert, says **Window skipped
+  because…** beside **Last run**, naming the job, and looks again every 5 minutes
+  while its hour lasts.
+
+**One host, or a few.** Each row offers **Update…** when updates wait and
+**Restart…** when a restart does, both when both do, and the host's name opens
+its page. Tick
+several hosts to update them together, with one review; Homestead's own host
+still goes last. The review shows what would install, whether a restart is
+likely and what the restart checks say today, before anything starts. It starts
+from the **Restarts** setting and can change it for this run. A host the checks
+would refuse still installs, then waits. On the host Homestead runs on, the page
+can stop answering for a few minutes while the update carries on. A host with
+another job running, or Balance hosts moving containers, can't start until that
+ends. While a run goes, rows offer nothing and say **updating now** or **next**;
+there is one run at a time. **Last run** then names the hosts it covered.
 
 **Ubuntu's automatic updates.** Each host's Host OS card says whether
 `unattended-upgrades` is on, and whether it restarts the host by itself
 (`Automatic-Reboot`) - which it does without a drain, and which is an alert.
-Homestead holds it off on every host while an update of every host runs, with
-`/etc/apt/apt.conf.d/99-homestead-hold`, and removes that file after. Choose
+Homestead holds it off on every Ready host while any update runs, with
+`/etc/apt/apt.conf.d/99-homestead-hold`, and removes that file after. A hold that
+keeps failing is shown in the dialog and raises an alert; Homestead keeps trying and
+the run goes on. Choose
 **Who installs updates: Homestead** to keep it off for good, and let the
 weekly window install updates instead.
 
 The node's **Disks** card draws each disk's partition table to scale - each
-partition's size, filesystem and mount, what sits on it (LVM, RAID) and space
+partition's size, filesystem and mount, what is on it (LVM, RAID) and space
 left unallocated.
 
 ![Node detail](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-node-detail.jpg)
@@ -144,7 +173,7 @@ node has been Ready.
 Downtime Homestead causes itself is recorded as **maintenance**, apart from
 outages:
 
-- a **Reboot** or **Shut down** from Host actions, from the moment power is
+- a **Restart host** or **Shut down** from Host actions, from the moment power is
   sent (the cordon and drain before it are not counted: the host is still up);
 - an **OS update**'s restart, which goes through the same steps;
 - a planned **cluster shutdown**, for every host, until the cluster is back;
@@ -159,6 +188,49 @@ maintenance shows as **rebooted (planned)**; one Homestead didn't cause shows
 as **unexpected reboot**. While a host is in maintenance, its "not ready"
 alert waits.
 
+#### Declaring maintenance yourself
+
+For a drive swap or an upgrade, **Host actions › Maintenance** puts a host in
+maintenance for as long as you say, with a reason. It gets the same review as a
+reboot: quorum, VMs, Longhorn copies, disruption budgets. Homestead then cordons
+and drains the host, stopping what you chose to have wait, and marks it **in
+maintenance**, on its card, its page and the dashboard. The time counts from
+when the drain has finished.
+
+- **It sends no power.** Reboot and Shut down stay in Host actions, and the
+  host stays cordoned through them.
+- **How long:** 1, 2, 4 or 8 hours, or "until I end it", which is at most 24
+  hours. **Extend** moves the end later, to at most 24 hours from now.
+- **While it's open:** the host's uptime counts it as maintenance, and its "not
+  ready" alert stays quiet. An OS update of every host leaves it alone and lists
+  it as skipped.
+- **Apps it moves:** from the start of the drain until ten minutes after the
+  maintenance opens, an app that doesn't answer shows **In maintenance** and
+  isn't counted against it. The apps that waited get the same ten minutes after
+  End, as that's when they start. An app that was already down stays down, and
+  one that breaks after those ten minutes is an outage.
+- **When it runs out:** the host stays cordoned, and any downtime from then on
+  is an outage. If the host is down, a critical alert says the maintenance ran
+  out with the host down. If it's up and apps are still stopped waiting for it,
+  a plain alert says so, because a stopped app reads as stopped and nothing else
+  would. With nothing stopped, it raises no alert. Extending after that starts a
+  new maintenance from now, and the gap stays an outage.
+- **End maintenance** allows scheduling again, unless the host was cordoned
+  before, and starts what waited. On a host that's down it's allowed, and its
+  downtime is an outage from then on. If the host was replaced under the same
+  name, its cordon is left alone. If End can't finish, its time still stands and
+  the host says **maintenance not finished**: ask End again, which is safe to
+  repeat.
+- **Cordon, Uncordon, Drain and Move** stay offered during maintenance.
+  Uncordoning doesn't end it.
+- **On a cluster's only host** there's nowhere to drain to: nothing is cordoned
+  or stopped, and it only records the maintenance, once you've acknowledged
+  that what you do next takes the whole cluster with it.
+
+A host must be Ready to declare it, and there's no force: fix what stops the
+review, or cordon by hand. It isn't a cluster-wide mode, and on Harvester, its
+own maintenance mode is still read as it always was.
+
 Maintenance ends when the host is back on a new boot. If it isn't back within
 the job's own limit (ten minutes for a reboot), the rest is an outage and the
 alert is raised straight away. A host still not back half an hour after
@@ -170,7 +242,19 @@ was added, and the share the host was Ready is never changed.
 From a node you can:
 
 - **Cordon** it (no new pods) and **drain** it (move what runs there elsewhere),
-  before maintenance;
+  before maintenance. A host held cordoned by a cluster upgrade, a cluster
+  shutdown or a Longhorn V2 clean-up names that job on its page, and says
+  whether the job is still running or has ended. When an upgrade or a V2
+  clean-up has ended, check the job, then uncordon the host. When a cluster
+  shutdown has ended, use **Uncordon hosts** in the job. Other jobs (a restart,
+  maintenance, an OS update, making a host a server) and a V2 clean-up that
+  finished leave no mark, so the page shows plain "cordoned" for them.
+  **Cordon host**, **Uncordon host**, **Move apps off**, **Drain host** and the
+  host page's **Move everything off** clear the marks of a cluster upgrade, a
+  cluster shutdown and a Longhorn V2 clean-up on the host. So when a cluster
+  shutdown or a V2 clean-up ends, it leaves the host as the person set it. A
+  cluster upgrade that has not ended can still take the host back and uncordon
+  it at its end, when the cordon was made while its upgrade ran on that host;
 - open its **Disks** and give a new disk to Longhorn - see [Storage](Storage#disks);
 - run a **SMART self-test** on a drive (short or extended), followed in the job
   tray;
@@ -267,7 +351,36 @@ evicting a replacement under a reused name. Before power, Homestead rechecks
 quorum, VMs, replicas and remaining pods. A changed risk or incomplete drain
 leaves the host cordoned, with no power command sent.
 
-**Single-host clusters.** Normal **Reboot** and **Shut down** use a planned
+**Before draining.** The review also lists what would keep the drain from
+finishing, before anything is cordoned:
+
+- Longhorn orphan records on the host. A record for an engine that already runs
+  on another host keeps a leftover engine process on this host's
+  instance-manager, so Longhorn won't let it go. **Remove orphan records**
+  (admins) lists each one with its engine and where the engine runs; each is
+  checked again before it is removed, and the review then runs again. Records
+  for a volume's data copy are only explained: removing one deletes that copy.
+  A removed record stays, shown as being removed, until Longhorn has cleaned
+  up after it; review again a minute later.
+- Engines the host's instance-manager still lists that run elsewhere, or have
+  no engine record.
+- Pods stuck terminating more than 15 minutes past their grace period, and
+  volumes still attached to the host that no pod there uses.
+- What Homestead couldn't check ("Homestead couldn't check …"), never left out.
+
+Tick one to drain anyway: the normal cordon and drain still run.
+A forced restart sends no drain and doesn't ask.
+
+**During the drain.** When a disruption budget refuses an eviction because its
+other copies are not yet healthy, or because Kubernetes hasn't yet counted an
+eviction it just allowed, the drain keeps trying for up to 5 minutes and says
+which budget it waits for. A budget with nothing pending stops the drain at
+once, naming it. For Longhorn's instance-manager the
+drain waits while its engines leave the host (up to 5 minutes), and stops early,
+naming the orphan records or engines that keep it there, once only those are
+left.
+
+**Single-host clusters.** Normal **Restart host** and **Shut down** use a planned
 whole-cluster outage. Type the host name and acknowledge that all applications,
 storage and Homestead will go offline. To start a shut-down host again you need
 console or physical access. Homestead leaves scheduling unchanged and asks the
@@ -388,6 +501,16 @@ pressure, core services, and platform warnings from the last day.
   to it. Anything lost must be ticked as accepted. **It is gone for good**
   also force-stops what it held, lets pinned apps run elsewhere, and makes
   its local volumes again empty, so their apps can start on another host.
+  A saved disk job on the host (disk preparation, storage allocation, runtime
+  maintenance, a disk retire or V2 cleanup) refuses the standard removal; gone
+  for good asks you to tick that the job stays, and keeps blocking Longhorn
+  upgrades, shutdown and OS rollouts until it ends. A disk preparation,
+  storage allocation or runtime maintenance is ended from Jobs once the host is
+  removed (**End job for removed host** on the job, for admins: it checks the host is
+  really gone, lists what the job may have left on the machine, and changes
+  nothing there); a disk retire fails by itself once Longhorn's record of the
+  host is deleted; a V2 cleanup ends on its next round, or, if it staged a RAM
+  release on another host, once that host has restarted.
   It also deletes the k3s/RKE2 node password, so a rebuilt host of the same
   name can join. Afterwards it lists anything still left over, each with a
   button. On plain Kubernetes, remove its etcd member yourself with
@@ -414,7 +537,18 @@ step is offered once that one is done.
 - **k3s and RKE2** are upgraded by Rancher's system-upgrade-controller.
   Homestead installs it the first time. The servers are cordoned and upgraded
   one at a time, then the agents. The job tray shows how many nodes are done.
-  Cancelling stops any further node being upgraded.
+  Cancelling stops any further node being upgraded. However the upgrade ends -
+  done, cancelled, failed, or with no further node done in 45 minutes - its
+  Plans are removed, so nothing carries it on unseen, and each host its own
+  upgrade jobs cordoned is uncordoned. Homestead marks a host
+  (`homestead.io/upgrade-cordon`) only when its cordon was made while that
+  host's upgrade job ran, and uncordons only a host that still carries the
+  mark, is Ready, and has no other host job on it. A host cordoned before
+  the upgrade, or by anyone else, stays as it is; **Cordon host** or **Uncordon host**
+  on the Hosts page clears the mark, but until the upgrade ends it can take back a
+  host cordoned while its upgrade ran there. A host not yet safe is waited
+  for up to 15 minutes; then the job ends, naming each host left cordoned and
+  why. Inspect it and use **Uncordon** once it is safe.
 - **Longhorn, KubeVirt and CDI** that Homestead installed (Settings > Hardware and storage >
   Add-ons) move on through their HelmChart. Installed another way, they are
   shown with their notes: upgrade them the way they were installed.

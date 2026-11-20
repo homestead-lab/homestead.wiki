@@ -207,6 +207,29 @@ marked `$patch: delete`. Homestead's own bookkeeping - update history, the
 digests it last ran, restart stamps - is left out; settings you chose, such as
 the group or logo, stay in. Services and volumes are not in it.
 
+The deploy review has the same **YAML for git** block, with **Copy as YAML for
+git** and **Download**:
+
+- **A new app** is the whole app, as one file (`<app>.yaml`): its Deployment,
+  its Service and each volume claim Deploy creates, one document each, separated
+  by `---`. Status and the fields the cluster writes (`uid`, `resourceVersion`,
+  `creationTimestamp`, `managedFields` and the like) are left out, as is
+  Homestead's own bookkeeping; settings you chose stay. The claims keep
+  Homestead's `homestead.io/managed` label, so Homestead still knows them as
+  its volumes once git has applied them.
+- **A container added to an app** is the patch, as in the edit review
+  (`<app>-patch.yaml`): only what adding the container changes, followed by
+  any volume claim it creates.
+
+Under the YAML, a line names what Homestead also adds when it deploys a new
+app, which the file cannot contain, and only when it applies: an init
+container that gives new volumes to the image's user (the review says "may"
+when only the image itself could tell, since a preview does not read its
+registry), the PriorityClass a Critical or Low tier names when the cluster has
+none to use ("may" when its classes could not be read just now: Deploy then
+waits until they can), and the network attachment of an app with a LAN address. Applying
+the file elsewhere doesn't add them.
+
 Secret values are moved out of the YAML, as well as Homestead can tell them:
 a variable it keeps in the app's own Secret (a masked field, a name that looks
 like a password or token, or one the Secret already holds, even under a new
@@ -215,8 +238,16 @@ name) and any value with a password or token in it (`postgres://user:pass@db`,
 Secret, with the `homestead.io/env-secret` annotation a save adds. It is a
 heuristic: check the YAML before committing it to a public repository.
 
-That Secret (`<app>-env`) exists only once Homestead has saved the app, and
-never in git. If Flux applies the app, create the Secret in git first - for
+A name that ends in `PASS` counts as a password too, written as one word
+(`DBPASS`, `ROOTPASS`, `SMTPPASS`), except the ordinary words that end so:
+`BYPASS`, `COMPASS`, `ENCOMPASS`, `OVERPASS`, `UNDERPASS`, `TRESPASS`, `SURPASS`
+and `IMPASS`. An app saved before keeps such a value as it is until its next
+save: Deploy and Edit then keep it in the app's Secret, and the review shows
+the reference.
+
+That Secret (`<app>-env`) exists only once Homestead has saved (or deployed)
+the app, and never in git. Passwords Deploy generates for an App Store app are
+in it too: the YAML names their keys, never their values. If Flux applies the app, create the Secret in git first - for
 example encrypted with SOPS - with the keys the review lists, or save the app
 here first. Otherwise the pod cannot start.
 
@@ -265,7 +296,7 @@ pods have terminated (see below). Data-copy edits review both the temporary help
 and the final workload, then check placement afresh before each starts. The app
 stays held at zero replicas until the confirmed copy Job completes and its pods
 exit. Changed workload, PVC, backing PV or helper identities stop the handoff.
-**Recent jobs → Inspect outcome** lets an admin release a verified inactive copy's
+**Recent jobs → Check outcome** lets an admin release a verified inactive copy's
 hold after typing the workload name and acknowledging partial data. This does not
 start anything, undo mappings or delete volumes or Jobs. Unknown creation receipts
 require Kubernetes inspection; they are never adopted by name or replayed.
@@ -304,7 +335,7 @@ and persists across restarts. If a step fails, times out, or its response is
 lost, Homestead stops making changes. It does **not** automatically restart the
 old workload, delete the replacement, or claim that rollback succeeded. Check
 both names before starting either: the replacement may already be running.
-An admin can **Inspect outcome / Review retained resources**, type the original
+An admin can **Check outcome / Review kept resources**, type the original
 name and acknowledge possible late effects to stop tracking. This changes no
 cluster resources and does not make the old approval reusable. A live dispatcher
 cannot be dismissed through recovery; restarting Homestead does not replay it.
@@ -657,12 +688,29 @@ on a schedule. VMs have the same, in their own menu.
 ## Scheduled jobs
 
 **Schedules** lists the CronJobs in every namespace, Homestead's own first: an
-app's nightly backup applied by Flux or Helm sits beside the ones made here.
+app's nightly backup applied by Flux or Helm is listed beside the ones made here.
 Each row says when it last ran and how that run ended - succeeded, failed (with
 Kubernetes' reason), running, never run - and when it last succeeded, from the
 Jobs it started. **did not run** means a run it was due to start has not started
 15 minutes after its time. When the Jobs cannot be read the result is
 **unknown**, and the page says why; it is never shown as fine.
+
+**State** says how each job is doing, the worst that applies: **failed** (its
+last run failed, even if it is paused now), **did not run**, **unknown** (in
+amber: Homestead cannot tell how its runs went, or whether it missed one),
+**running**, **paused**, then **ok**; a job that has not been due yet says **not
+run yet**. A line above the table counts them ("6 jobs: 1 failed, 1 did not run,
+4 ok"). The image a job runs is under its name.
+
+The bar above the table is the one This week and the Timeline use: **CronJobs**
+and **System** (the CronJobs Longhorn keeps for its recurring jobs), each with
+its count, and an **App** menu when a job names its app - the one app that
+mounts a volume claim the job mounts, read for Homestead's own namespace only,
+since other namespaces' volumes are not shown. With an app chosen, a line says how
+many jobs in other namespaces may touch it, as Homestead can't see which app
+they touch. The kind is kept in the page's address; the app lasts while the
+browser tab stays open. Schedules has no Host menu: a host chosen on This week
+leaves its list as it is.
 
 Only the CronJobs Homestead made in its own namespace can be edited or deleted
 here, and Run now works in its own namespace only. The rest are read-only and say
@@ -837,8 +885,10 @@ their multi-host rules instead. Soft preferences remain soft; Kubernetes may
 choose another eligible host, including the current one. Hard pins prevent failover.
 
 Moves save the **Recreate** strategy: old pods stop before replacements start,
-so every container in the workload has downtime. Clearing a host preference
-can also restart pods. A stopped workload stays stopped; paused workloads and
+so every container in the workload has downtime. A host preference stays on
+the app until someone clears it, through later updates and, for an app Flux
+applies, through its syncs. Its row says **Prefers host-a** and Edit's Placement
+shows it; clear it there with **any host**, which restarts the app. A stopped workload stays stopped; paused workloads and
 templates with a direct `nodeName` binding must be resolved before moving.
 Other required node selectors and affinity rules are preserved, not cleared.
 Host-path files are not copied and pod-local `emptyDir` contents are lost.
@@ -865,6 +915,13 @@ evens out a cluster where one host ended up running most of the busy apps -
 after a reboot, say. It proposes the fewest moves (ten at most) that bring the
 busiest host down, each one worth its restart, by what the hosts and apps use
 now. Untick any move you do not want, then start it.
+
+Each move leaves a preference for the new host, on apps Flux applies too, and
+that lasts until someone clears it: the row then says **Prefers host-a**, and
+clearing it in Edit restarts the app. Balance hosts marks its own preferences,
+which restarts nothing; a Move, alone or several at once, or an Edit of the host
+takes the mark off, and a preference without one is never changed by anything
+automatic.
 
 Only what the scheduler could already place elsewhere moves: a Deployment with
 one copy, not pinned to its host, not on host-local storage, and only to hosts
@@ -1115,7 +1172,7 @@ it cannot bypass admission through the generic cancellation endpoint.
 A container can have an address of its own on the LAN, beside its pod
 network - for an app that wants to be found there (discovery, broadcasts), or
 simply to be reached on an address that is only its. In Deploy choose
-**Access mode → Its own LAN address (bridged)**, or in a container's editor
+**How clients connect → Its own LAN address (bridged)**, or in a container's editor
 choose *Its own LAN address* in the *Address* step; pick the VM network and one
 of the free addresses [IP addresses](Networking#ip-addresses) knows of.
 
@@ -1138,10 +1195,32 @@ container's editor has it under *Placement*:
 | **Wait for its node** | it stays with that node and starts again when the node is back - for apps tied to that host's hardware (a Coral, a Zigbee stick), or better restarted where they were |
 | **Kubernetes default** | Kubernetes moves it after five minutes - what anything Homestead did not deploy has |
 
-A container whose volume one node mounts at a time only really moves if
-Longhorn lets go of the volume on the dead node. The dialog says whether it
-will, and **Let Longhorn release them** sets Longhorn's *Pod Deletion Policy
-When Node is Down* so it does; it is also under **Settings → Hardware and storage**.
+A container whose volume can be attached to only one host at a time can move
+only if Longhorn releases that volume from the failed host. This is the
+**Allow apps with storage to move off a failed host** setting under
+**Settings → Hardware and storage**. Homestead turns it on once, when it first
+starts, unless someone has already changed it; after that, your choice is kept.
+The dialog shows whether it is on, and **Allow them to move** turns it on.
+
+**Risk of turning it on:** Homestead cannot tell a host that has failed from one
+that has only lost its network connection. If the host is still running, its
+copy of an app may keep running too, and any data that copy writes after the
+switch-over is lost. With the setting off, those apps stay stopped until the
+failed host is back online. While a failed host still has volumes attached, an
+alert lists them.
+
+**Storage:** either way, any volume with a copy on the failed host is left with
+one copy fewer. Longhorn waits for the failed host to come back for the time
+set in **Wait for a failed host before copying its data again** (1 hour by
+default). If the host is back in time, only the changes are copied to it. After
+that, Longhorn creates a new copy on another host if one has enough space and
+the disk tags the volume's storage class requires, copying the data in full. If
+none does, the volume runs with fewer copies until the failed host is back.
+An app never waits for one of these rebuilds: Homestead releases a volume it is
+rebuilding as soon as an app asks for it, and the copy is rebuilt while the app
+runs. A volume whose only copy is on the
+failed host is unavailable until then.
+
 Changing a container's choice restarts it.
 
 ## Architecture

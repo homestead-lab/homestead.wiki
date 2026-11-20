@@ -4,7 +4,7 @@ When setting up backup storage or changing its address, Homestead saves the
 requested Longhorn target switch and retries while the store starts. Progress
 and the last error appear on Data protection and in the linked cluster's
 migration controls. The request survives a Homestead restart. After ten minutes
-it stops retrying and offers **Retry target switch**; **Storage settings** lets
+it stops retrying and offers **Retry backup target change**; **Storage settings** lets
 you correct the address and port. Retrying the target switch does not redeploy
 the store. Homestead verifies the actual S3 endpoint, as well as the bucket URL,
 before showing that Longhorn is pointed at the store.
@@ -21,7 +21,7 @@ Deleting a recovery point or cleaning up a system checkpoint requires an impact
 review and exact-name confirmation. A persistent job follows the request,
 Longhorn merge/purge progress and verified disappearance from the snapshot and
 engine inventories. It survives refresh/restart, reports errors and offers
-**Carry on** after a timeout; removal cannot be cancelled or undone. Reported
+**Resume job** after a timeout; removal cannot be cancelled or undone. Reported
 purge percentages are Longhorn's, not estimates of bytes reclaimed.
 
 Longhorn can retain a removed snapshot while it is the direct parent of Volume
@@ -130,7 +130,7 @@ Longhorn's snapshots and backups work wherever an app runs, since Longhorn
 takes them from the volume, not from the app's host - so they do not hold an
 app in place. A CronJob of your own that mounts an app's volume - a nightly
 database dump, say - keeps that app where it is when containers move back
-after a host returns in the update window, if it runs while the rebalance may
+after a host returns, in the update window or automatically, if it runs while the rebalance may
 still be going ([Settings](Settings#when-a-host-comes-back)).
 
 ### Weekly trim, by default
@@ -164,8 +164,8 @@ as a job in the job tray.
   every attached volume now) and the switch that turns the weekly trim off.
 - **Change time** there moves the trim to another weekday and hour (UTC), for
   a cluster whose backups run on Saturday mornings. A time that has already
-  passed this week takes effect next week. **This week** lists the trim as
-  Homestead's, and a backup starting with it on a volume is a clash.
+  passed this week takes effect next week. **This week** lists the trim under
+  **System**, and a backup starting with it on a volume is a clash.
 - A single volume's snapshot panel has **Trim now**.
 - If you have a trim job of your own for the default group, Homestead's
   doesn't run as well. Housekeeping names it; delete it to hand the trim back
@@ -194,12 +194,30 @@ Only clashes reach the Dashboard.
 
 A clash shows on the Dashboard's health suggestions ("1 schedule clash this
 week"), and its **Review** opens **Containers › Schedules › This week**: every
-run in the next seven days, by day and in your own time - Longhorn's jobs,
-CronJobs, power schedules, the host OS update window, and the maintenance
-window when an app updates itself in it - with the clashes first. A job that
-runs more than six times a day is one "runs all day" line. Anything Homestead
-could not read, a schedule included, is named at the top, so a quiet week is
-never one it did not see. When Longhorn's recurring jobs cannot be read,
+run in the next seven days, in your own time - Longhorn's jobs, CronJobs, power
+schedules, the host OS update window, and the maintenance window when something
+uses it - in one table: **When**, **Kind**, **What**, **App or host** and
+**Open**. **Today** shows the rest of today, **7 days** the week. The kind
+buttons (Backups, Snapshots, Trims, CronJobs, Power, OS updates, App updates,
+System) count the runs of each kind; **System** is what Homestead and Longhorn
+run for themselves, such as the weekly trim, or the maintenance window when it
+only balances hosts. The **App** and **Host** menus show when a run names one:
+a run names the app it touches only when it touches one app (a backup of one
+app's volumes, a CronJob mounting one app's claim), and a host only when every
+copy of its volumes is on that host; otherwise it names none rather than guess.
+A CronJob in another namespace shows "—" with a tip that Homestead can't see
+which app it touches, and with an app chosen a line counts such runs. When the
+apps list or the volumes' copies cannot be read, every run is still listed and
+one line per source says what that costs: no run names its app, or its host;
+whether an app's power stop falls in its backup was not checked (then the page
+says "No clash found", not "No clashes this week"); or, when apps may update in
+the maintenance window, that the window may be missing.
+The kind and the range are in the page's address, so a link or a reload shows
+the same; the App and Host choices last while the browser tab stays open, here
+and on Schedules. A job that runs more than six times a day is one "All day"
+line. Above the table, one line counts the runs and the clashes, and at most
+one callout says what needs you: the clashes, and anything Homestead could not
+read, a schedule included, so a quiet week is never one it did not see. When Longhorn's recurring jobs cannot be read,
 This week says so instead of "No clashes this week", and Data protection says
 so above its coverage, which it leaves unknown. To fix a clash, move one of
 the two jobs here.
@@ -292,6 +310,16 @@ app every 30 days** - off until you turn it on - tests the app longest untested,
 one at a time, outside the maintenance window, and only when Longhorn has room
 for the restored volumes.
 
+If Kubernetes refuses the copy - an admission policy, a quota, a field it does
+not allow - the test fails at once with Kubernetes' reason, removes its restored
+volumes, and the next test can run. If the copy can't be made for another
+reason (no answer from the cluster), the test keeps trying for 10 minutes, then
+fails the same way. A running test can be cancelled from **Jobs** (admin): its
+copy, fence and restored volumes are removed, the app is not touched, and no
+result is recorded on it. If one of them can't be removed straight away, the
+job keeps trying to remove it and the test does not carry on. Kubernetes'
+reason is shown with any password in an address masked.
+
 ## Restoring
 
 **Backups** lists every volume the backup target holds backups of, including
@@ -302,8 +330,11 @@ from the backup target; it cannot be restored afterwards).
 A completed backup has **Restore**. It always restores into a **new** volume -
 it never overwrites one - using the configured Longhorn storage class you
 choose. Its replica count and other provisioning settings come from that class,
-and the PVC keeps the same class after restoring. The backup is imported through
-a retained CSI snapshot; cleanup removes import metadata, never the backup.
+and the PVC keeps the same class after restoring. A class that makes its volume
+only once an app mounts it (WaitForFirstConsumer) is not offered, and the review
+says so: a restore has to finish before anything mounts its volume. The backup
+is imported through a retained CSI snapshot; cleanup removes import metadata,
+never the backup.
 A larger destination restores at the original size first, then expands after
 the data is healthy. Its class must allow expansion. If filesystem resizing
 needs a mount, the job says that it will finish when the volume is next used.
@@ -343,7 +374,8 @@ A StatefulSet, a DaemonSet, a volume more than one app uses, a pod that
 belongs to nothing Homestead can stop, and Homestead's own data cannot be
 restored this way yet: restore into a new volume instead. An app Flux or
 Argo CD applies needs the notice accepted, because its next sync puts the old
-volume back.
+volume back. A volume on a class that makes its volume only once an app mounts
+it cannot start until you choose another class in the review.
 
 While a restore into an app runs, the volumes it uses are held: changing the
 storage class of either, rolling either back to a snapshot, restoring another
@@ -400,15 +432,45 @@ progress is still visible in the snapshot dialog.
 volume back as it was then. Longhorn only reverts a volume nothing is using,
 so Homestead:
 
-1. stops what uses it (containers, VMs, scheduled jobs), noting how each ran;
+1. stops what uses it (containers, VMs, scheduled jobs), noting how each ran
+   and marking it (`homestead.io/held-for-power`);
 2. waits for the volume to detach, then attaches it in maintenance mode;
 3. keeps the present state as a snapshot of its own (`before-rollback-…`),
    so rolling forward again is one more **Roll back**;
 4. reverts to the snapshot, detaches, and starts everything again as it was.
 
+An app edited, scaled or replaced after you opened **Roll back** is not
+stopped. Before the job starts you are told which one and asked to open the
+rollback again; once it has started, the rollback does not go ahead, that app
+is left as it is, and whatever had stopped starts again. Any write to the app's
+settings counts. On a Deployment, and only there, so does a new or changed
+annotation, as Kubernetes gives a Deployment a new generation for that: if the
+rollback is refused for one, open it again.
+
 The job tray follows each step. If the volume will not let go, nothing is
-changed and everything starts again. Homestead's own data cannot be rolled
+changed and everything starts again, except an app whose own pod is still
+on the volume: that one is left stopped, named in the job. Homestead's own data cannot be rolled
 back from Homestead, as that would stop it part-way.
+
+A StatefulSet whose `persistentVolumeClaimRetentionPolicy` has `whenScaled:
+Delete` cannot be rolled back until that is `Retain`: stopping it would delete
+the claim being rolled back. Every other stop Homestead makes of a StatefulSet
+checks the same setting. A storage move refuses such an app, as a rollback
+does. A host restart, shutdown or maintenance never stops it to wait for the
+host: it moves to another host, which keeps its volumes. When there is no other
+host, the restart or shutdown is refused until the setting is `Retain`. Force
+still sends it: a forced restart stops nothing first, so the app goes down with
+the host and keeps its volumes.
+
+Something that uses the volume and is already gone when the rollback stops
+it (Flux or Helm removed it) is left gone, and the rollback carries on with
+the rest. Before Homestead starts an app again it checks that the app is the
+same one it stopped, still uses the same claim on the same volume, is not
+held by a copy or an import, still fits on the hosts, and that no pod (a
+terminating one included) is still on the claim. If any of that is in doubt,
+or the start keeps failing, the app stays stopped: after five minutes the job
+ends and names each app left stopped, why, and how to start it from
+Homestead, for example **Containers → app → Start with 2 replicas**.
 
 Rolling back and **Trim now** go through Longhorn's own API
 (`longhorn-backend`, port 9500). Homestead checks that it answers before it

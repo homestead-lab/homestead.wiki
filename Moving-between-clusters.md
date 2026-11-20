@@ -37,7 +37,7 @@ workloads** lists what is still needed, with a button beside each:
 - **The source has a backup target already** (a NAS, S3) - the destination
   uses the same one. If the two clusters use different targets, the review
   says so and the destination is pointed at the source's for the move.
-- **It has none** - **Set it up** runs an S3 server (RustFS) on the source, on a
+- **It has none**: **Set up** runs an S3 server (RustFS) on the source, on a
   Longhorn volume, makes the bucket and points the source's Longhorn at it. The
   **Migration** button beside the source under Linked clusters does the same.
 - **Migration from it is off** - the source's store is stopped; its
@@ -96,10 +96,26 @@ intended target if that store is no longer available; a cluster's UI address
 and its backup storage address can differ.
 
 A move that fails says why - the reason Kubernetes gave, or that this cluster
-cannot reach the source's backup storage. **Retry** carries on from the step
-that failed. **Cancel**, offered while nothing has stopped on the source yet,
-drops the move and anything it set up here; once the source has stopped,
-the same button is **Put back**, and starts it again there.
+cannot reach the source's backup storage. An error that may clear (a conflict,
+a rate limit, the API server or the other cluster not answering) is waited
+out for about 10 minutes of failed attempts in a row; then the move fails with
+the last error. If nothing can have started the app here yet, Homestead also
+starts it again on the source, as it ran before. It leaves the source stopped
+when the app may already be running here (a start was sent, even with no
+answer), or when a Service this move made here holds an address the source's
+cluster also announces, whichever address you chose: two copies, or two
+clusters announcing one address, would clash. If either cluster can't be
+asked, it counts as a clash. The message says which.
+
+**Retry** carries on from the step that failed; from the last step it sends
+the start again, but only while the source is still stopped for the move. After
+a failure that started the source again (or may have: its answer was lost),
+Retry is refused, because the move's backups are older than the running app:
+Cancel it, then start a new move. **Cancel**, offered while nothing has stopped
+on the source yet, drops the move and anything it set up here; once the source
+has stopped, the same button is **Put back**. It removes what the move made
+here first and starts the source again there only once that is gone; until
+then the source stays stopped, and Homestead keeps trying.
 
 ### Choosing what each volume brings
 
@@ -152,10 +168,19 @@ use its own class, or be created blank. Existing VM, claim and cloud-init
 Secret names are checked before the source stops; choose another namespace
 if those names are already in use on the destination.
 
-The source pauses while its selected volumes are backed up. Homestead then
-restores the source's previous running state, while the destination restores
-those backups and creates a **stopped** copy. A source that was stopped stays
-stopped. Copies receive new VM MAC addresses and a firmware UUID. Review the
+A VM keeps running while it is copied. Its disks are snapshotted together and
+the backups are made from those snapshots. When the VM's guest agent is
+connected, its filesystems are frozen for the second or so the snapshots take,
+so every disk holds the guest as it was at one instant. Without the agent, the
+copy's disks are as a power cut would leave them: the guest checks its
+filesystems on first boot, and a database inside may need its own recovery.
+The review says which applies. A source cluster running an older Homestead
+pauses the VM for its backups instead, and the review says that too.
+
+A container pauses while its selected volumes are backed up. Homestead then
+restores its previous running state. Either way, the destination restores
+those backups and creates a **stopped** copy, and a source that was stopped
+stays stopped. Copies receive new VM MAC addresses and a firmware UUID. Review the
 guest's static IP and network settings before starting the copy; guest disk
 contents and cloud-init configuration are preserved.
 
@@ -168,9 +193,22 @@ cancelled before it can be dismissed.
 
 VM data disks must be Longhorn PVCs. Container-image disks and cloud-init travel with the
 VM definition. External instance types and preferences must first be expanded
-into the VM's settings. Host disks, additional access-credential Secrets and persistent
-firmware/TPM state are not copied; the review blocks these rather than making
-an incomplete VM. Change a VM's `Once` run strategy before copying it, since
+into the VM's settings. Host disks and additional access-credential Secrets are
+not copied; the review blocks these rather than making an incomplete VM.
+
+### Persistent UEFI settings and TPM
+
+A VM can keep its UEFI settings or TPM in a small volume of KubeVirt's own,
+outside its disks. Moves and copies don't bring that volume across, and the
+review warns when a VM has one. On the destination the VM starts with blank
+UEFI settings and a new, empty TPM. The disks boot as before, since the guest's
+bootloader is on them, but anything sealed to the old TPM is gone: BitLocker
+asks for its recovery key, and Windows Hello needs setting up again.
+
+KubeVirt makes the new state volume on its `vmStateStorageClass`, or else on
+the cluster's one default storage class. If the destination has neither, the
+VM can't start there. The review blocks a move that would start the VM, and
+warns on a copy, which arrives stopped. Change a VM's `Once` run strategy before copying it, since
 that strategy cannot safely resume after being stopped for the backup.
 
 ## After a move
@@ -186,8 +224,18 @@ backups and snapshots, including failed backup attempts replaced during a
 retry. It also removes the destination's CSI restore metadata once the disks
 have bound. The destination disks and images they still use remain.
 
+The backup store gets its space back too. Deleting a backup leaves its
+volume's folder in the store, and blocks a failed attempt uploaded belong to
+no backup, so nothing would ever collect them. Once a transfer's backups are
+gone, Homestead deletes each volume's folder from the store as well - unless
+the folder still holds other backups of that volume, such as your own, which
+are kept and noted, or another transfer is about to use it.
+
 A failed transfer keeps its backups and partial destination disks for
-**Retry**. To discard it, use **Cancel**, **Put back** or **Cancel copy**.
+**Retry**, which then sends only what is missing. A failed copy left for three
+days is cancelled for you so the store is not kept full by it - except one
+that stopped its source for the copy, which stays stopped until you choose.
+To discard a failed transfer sooner, use **Cancel**, **Put back** or **Cancel copy**.
 Homestead restores the source's previous running state and removes the
 destination objects, restore metadata and unused images created by that
 transfer. A failed transfer that has stopped its source must be cancelled
@@ -199,6 +247,29 @@ Homestead also retries automatically after a restart. Dismiss becomes available
 when cleanup finishes. Kubernetes and Longhorn may take time to detach,
 merge snapshots and reclaim disk space; Homestead keeps their safety
 finalizers intact.
+
+### Holds a transfer left behind
+
+The destination drives a transfer, so it is also the one that lets go of the
+source: it puts the workload back, or removes it, when the transfer finishes
+or is cancelled. A source cluster that restarts mid-transfer is waited out,
+including a refused sign-in just after it comes back. If the destination
+never lets go - its record of the transfer is gone, or that cluster was
+rebuilt - the workload stays held, and every new copy of it is refused with
+"The source is held by another transfer".
+
+On the source cluster, **Settings > Linked clusters** lists these under
+**Held here for transfers**, each with **Release**. Release puts the workload
+back exactly as the transfer would have. One kept running for a live copy is
+not touched; one stopped for the transfer starts again if it was running
+before. It then deletes that transfer's backups and snapshots on this
+cluster, and the transfer's folder in the backup store once nothing else is
+kept there. Release only a hold whose transfer no other cluster lists; one
+still listed is cancelled there instead.
+
+Longhorn deletes backups in the background, so some can outlive the release.
+Those, and backups or snapshots left by any transfer that no longer holds its
+workload, are listed under **Leftovers from transfers**, with **Remove**.
 
 Cleanup uses ownership recorded when each resource was created. Shared images,
 unrelated backups and artifacts from older Homestead versions without this

@@ -144,6 +144,7 @@ Options go after `server`:
 | `--longhorn-volume 200` | size in GB of the replica LVM volume at `/mnt/longhorn-os` for new clusters; `auto` takes free space less a tenth kept for the system, `none` uses a folder on the root filesystem |
 | `--longhorn-data-path /mnt/longhorn-os` | required for a fresh `agent` or `join`: match the cluster's `default-data-path` setting. Older clusters commonly use `/var/lib/longhorn`. This does not change the cluster setting |
 | `--no-node-probe` | leaves out the node probe (temperatures, drive health, each host's network interfaces); add it later under **Settings → Hardware and storage → Add-ons** |
+| `--node-probe` | installs the node probe. With neither, running the script again on a cluster keeps its earlier choice; a new cluster gets the probe |
 
 The script is safe to run again: each step finds what the last run left.
 
@@ -337,7 +338,7 @@ it: stopping a server that joined etcd would cost a vote, not save one. The
 job shows the last lines of `/var/log/homestead-promote.log`, and how to bring
 the host back as an app host.
 
-Don't use **Remove…** for this: removing a host discards its volume copies,
+Don't use **Remove host…** for this: removing a host discards its volume copies,
 and with them any volume that has a single copy there.
 
 ### Volume copies as the cluster grows
@@ -420,7 +421,7 @@ storage setup. Plan the disks before installing the OS:
 - **V2 (SPDK)** needs a whole drive of its own, given to it raw.
 - **Safe mounts.** Homestead mounts a drive with `nofail` in `/etc/fstab`, and
   locks the empty folder, so a machine whose drive dies still starts and nothing
-  lands on the system disk in its place. See
+  is written to the system disk in its place. See
   [Storage](Storage#booting-with-a-dead-or-missing-drive).
 
 ## 4. Addresses for apps

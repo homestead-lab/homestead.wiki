@@ -96,13 +96,77 @@ pods' log (`kubectl logs` on them, the lines starting `{"v":1`) and in
 `audit.jsonl` on Homestead's data volume. See
 [Settings › Audit log](Settings#audit-log).
 
+### Homestead does not come back after a restart
+
+A host restarted without a drain (a power cut, a plain `reboot`) can leave
+Homestead's data volume down, and Homestead waits on its mount. The host's
+console then says "Homestead cannot start: its data volume is faulted" or "is
+stuck after a restart". Run **Check node health** on a server node: it finds the
+case below and offers its fix, which runs only after you agree. Run unattended
+(`install.sh doctor report`), it prints the commands instead.
+
+**Its data volume is faulted.** Longhorn marked its copies failed, and brings
+such a volume back by itself (auto-salvage) only from a copy on a disk that
+takes new copies. A disk below Longhorn's minimal free space (25% by default)
+takes none, so the volume stays down. The node probe's watchdog salvages
+Homestead's data volume by itself in this case, once per boot, and Homestead
+raises an alert when it is back. By hand, free space on that disk, or lower the
+minimal free space until the volume is back and then set it back:
+
+```bash
+kubectl -n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage --type merge -p '{"value":"10"}'
+kubectl -n longhorn-system get volumes.longhorn.io   # wait until it is no longer faulted
+kubectl -n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage --type merge -p '{"value":"25"}'
+```
+
+**Its data volume is stuck attaching or detaching, or its health is unknown.**
+Longhorn can keep its engine or a copy in that state until whatever uses the
+volume lets go. Longhorn may still list the volume as attached even though its
+engine is not running, because the instance manager that came back with the
+host runs none. The node probe's watchdog handles that case by itself, once
+per boot. If the volume stays attached with no running engine for five
+minutes, the probe on that host stops Homestead and waits for the volume to
+detach. If Homestead's pods are still there after a minute, it removes them
+outright. Then it starts Homestead again with the number of copies it had.
+Whatever happens, Homestead is started again within ten minutes, and an alert
+says what was done. By hand, stop Homestead, wait for the volume to detach,
+and start it again. Remove pods left from before the restart if they hold the
+volume:
+
+```bash
+kubectl -n lab scale deployment/homestead --replicas=0
+kubectl -n lab get pods -l app=homestead            # any left after a minute:
+kubectl -n lab delete pod <name> --force --grace-period=0
+kubectl -n longhorn-system get volumes.longhorn.io  # wait until it is detached
+kubectl -n lab scale deployment/homestead --replicas=1
+```
+
+For this, the node probe has its own account, `homestead-nodeprobe`, with a
+Role in Homestead's namespace. The Role lets it read and scale Homestead's
+Deployment, and read and remove pods there. Kubernetes cannot limit removing
+pods to Homestead's own, so the watchdog checks each pod's owner before it
+removes it. The account and its Role ship with Homestead, and Homestead never
+creates or changes them itself. An installation from before 2.8.335 gets them
+by applying Homestead's permissions file once, and the probe then switches to
+its own account within a few minutes:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/main/deploy/rbac.yaml
+```
+
+To keep this from happening again, Homestead warns before a restart when a
+volume would not come back on its own ("After an unclean restart, ... will not
+come back on its own"), and flags its own data when it is a shared volume with
+one copy of Homestead, or not on the system disk. Each warning names the move
+that fixes it.
+
 ## Monitoring Homestead itself
 
 Homestead answers these addresses for monitors. None of them needs the page.
 
 | Address | Who may ask | Says |
 |---|---|---|
-| `/healthz` | anyone | `{"ok": true}` while the process answers. The pod's probes use it. |
+| `/healthz` | anyone | `{"ok": true}` while the process answers. The pod's liveness probe uses it. |
 | `/readyz` | anyone | `{"ready": true}` (200) or `{"ready": false}` (503) |
 | `/metrics` | an API key, or anyone signed in; off until turned on | Homestead's own health in the Prometheus text format |
 
@@ -120,7 +184,43 @@ the volume. Point an uptime checker at it:
 https://homestead.example.com/readyz    expect: HTTP 200
 ```
 
-The pod's own probes still use `/healthz`.
+The pod's readiness probe asks `/readyz?check=data`. It answers the same way,
+but only the data volume counts:
+
+- A copy that can't write its data volume leaves the Service, 20 to 50 seconds after
+  the fault began. One failed write doesn't: it is tried again at the next probe.
+- A Kubernetes API outage doesn't count, so the page stays up and can say the API
+  is down.
+- During a move of Homestead's own data it answers as `/healthz` does.
+- A lock file Homestead can't verify counts as ready, although every change is
+  refused and a move can't start: the page is the only thing that shows why.
+
+Liveness stays on `/healthz`, and how that answers depends on the fault, because
+`/healthz` also reads a small file on the volume:
+
+| What the volume does | `/healthz` | `/readyz?check=data` | What happens |
+|---|---|---|---|
+| Refuses writes: read-only, or full | 200 | 503 | Leaves the Service. No restart |
+| Gives I/O errors on reads | 503 | 503 | Leaves the Service, and the pod restarts after about a minute |
+| Hangs on reads | times out | times out | The same |
+| Reads fine, but a write hangs | 200 | 503 after a minute | Leaves the Service after about 90 seconds. No restart |
+
+**Every copy shares one data volume.** So when that volume fails or fills up,
+every copy leaves the Service together and the whole address stops answering,
+rather than one copy dropping out or a page that can't save. Only a fault in one
+copy's own mount leaves the others serving, and there are others only if you run
+more than one copy; the shipped manifest runs one. If the address stops answering,
+look from the cluster, not the browser:
+
+```bash
+kubectl -n <namespace> get pods -l app=homestead           # READY 0/1, and RESTARTS climbing if reads fail too
+kubectl -n <namespace> get events --field-selector reason=Unhealthy --sort-by=.lastTimestamp
+kubectl -n <namespace> get pvc homestead-data              # and the volume's own state, in your storage system
+kubectl -n <namespace> port-forward deploy/homestead 8080  # then ask /healthz and /readyz?check=data, as in the table
+```
+
+This probe comes with the manifest, not the image: an install keeps asking
+`/healthz` until its manifest is applied again. A data move accepts either.
 
 **`/metrics`** is off until an admin turns it on in Settings → Homestead
 (*Metrics for Prometheus*). It always needs an
@@ -133,8 +233,9 @@ do: it needs the `read` scope, and every key includes it. It gives:
   Kubernetes API took to answer the last time it did
   (`homestead_kube_api_seconds`). `/metrics` checks the API itself but never
   writes to the data volume: the volume check is the last one `/readyz` made,
-  and until something has asked `/readyz`, `homestead_ready` and that check are
-  left out;
+  whichever way it was asked, so with a manifest whose readiness probe asks it
+  that check is there once the probe has run. Until something has asked `/readyz`,
+  `homestead_ready` and that check are left out;
 - whether this copy leads, and how many copies are wanted and ready;
 - when each background task last finished well
   (`homestead_loop_last_ok_timestamp_seconds`) and its state
@@ -225,6 +326,12 @@ usage history** with when it last read use and its last error.
 reached or needs credentials; that container shows the error, and the others
 still show their updates.
 
+### An app Flux applies restarted twice
+
+`kubectl rollout restart` on an app Flux's Kustomization applies restarts it twice:
+Flux takes `kubectl`'s mark off at its next sync, which changes the pod template.
+Use **Restart** in Homestead, whose mark Flux keeps.
+
 ## Storage
 
 **New volumes come up degraded, or growing one is refused.** Longhorn has run out
@@ -254,7 +361,7 @@ handing out addresses: add some under **Networking → Workload VIPs**. See
 
 **New hosts cannot join, though the dashboard works.** Something else is on the
 cluster's own address - the VIP hosts join through on port 9345. Homestead
-names any app sitting there on **Networking** and in **Settings → Homestead →
+names any app using it on **Networking** and in **Settings → Homestead →
 Addresses**; give each an address of its own (**Edit → Network**). If
 Homestead's own shared address (`LB_IP` on its Deployment) is the cluster's
 address, change it to a free one. Homestead no longer offers the cluster's
@@ -298,6 +405,16 @@ immediate PersistentVolumeClaims".** Releases before 2.8.132 guessed the name
 of the storage class Harvester makes for a downloaded image, and newer
 Harvester names it differently. Delete the VM with its disk and create it
 again: the image is already downloaded, so it is quick.
+
+**A VM start fails at once: "The VM crashed while starting".** The start job
+stops on KubeVirt's first crash and shows its reason, with the full QEMU
+message in the job's log. "QEMU was refused permission to signal its own
+threads" is a kernel's AppArmor change (Ubuntu's 7.0.0-43, November 2026). It
+happens while `kernel.apparmor_restrict_unprivileged_unconfined` is 1, which
+Ubuntu sets. Homestead sets it to 0 on k3s and RKE2 hosts that run VMs, once,
+in `/etc/sysctl.d/91-homestead-apparmor.conf`, and **Check node health** offers
+the same fix. Booting the host's previous kernel works too. A start sets the VM
+back to stay off, as it was before.
 
 ### GPU passthrough
 

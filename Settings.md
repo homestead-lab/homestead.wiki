@@ -10,7 +10,7 @@ Settings has ten sections: nine that change the cluster for everyone, and
 | **Updates** | Homestead's releases (and linked clusters' in the same update); platform versions; host OS updates and schedules; the container image update policy and its update window |
 | **Placement** | How hosts share the work - Kubernetes' default, spread by capacity, or a hot spare; whether the other hosts have room if one fails; and whether containers move back when a host returns |
 | **Monitoring** | when bars and node cards turn amber or red; drive health |
-| **Hardware and storage** | hardware features (a Coral, an iGPU, a Zigbee stick) and **Rescan**; add-ons - the node probe, SMB and NFS shares, and Longhorn, KubeVirt, Multus and kube-vip where the cluster lacks them; Longhorn over-provisioning, minimum free space, replica rebuilds and the V2 engine; storage classes; namespaces |
+| **Hardware and storage** | hardware features (a Coral, an iGPU, a Zigbee stick) and **Rescan**; add-ons - the node probe, SMB and NFS shares, and Longhorn, KubeVirt, Multus and kube-vip where the cluster lacks them; Longhorn over-provisioning, minimum free space, replica rebuilds, whether apps with storage may move off a failed host and the V2 engine; storage classes; namespaces |
 | **Linked clusters** | other Homesteads managed from this one, and moving workloads between them |
 | **Connections** | UniFi Network; MQTT and Home Assistant - stats, and power control for the containers and VMs you pick; the alert webhook (alerts to ntfy, Gotify or any webhook, see [Alerts and PWA notifications](https://github.com/homestead-lab/homestead/blob/main/docs/notifications.md#alert-webhook)); the App Store catalogue |
 | **Users and access** | users and their roles, and [API keys](API) |
@@ -113,12 +113,74 @@ storage, VM and network add-ons built in, so its card shows only the node probe.
 security updates, restart needs and automatic-update status, with progress
 for a running update. **Manage host updates** opens the same controls as
 **Nodes → OS updates**: choose who installs updates, set the weekly window,
-configure restarts, or review an update of every host one at a time. Only
+configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
+An update of more than one host starts with one of them, the canary: the host
+with the fewest apps that is not running Homestead's leader. Once it is updated
+and restarted, the run waits a day, checking that the host is Ready, that
+Longhorn's manager, KubeVirt's handler and the node probe on it are Ready, and
+that nothing on it keeps crashing. If those checks keep passing and no new
+degraded or critical alert is raised in that day, the other hosts follow, one at
+a time. If a check fails, the run stops and the other hosts keep what they run.
+
 On Harvester, the card links to Cluster because the hosts' operating system
 is upgraded with Harvester.
+
+## Validated versions
+
+Homestead tests new kernels and platform versions (k3s, RKE2, Longhorn,
+KubeVirt and CDI) before offering them, and keeps the results in a signed
+list it downloads twice a day. **Settings → Updates → Which versions to
+install** is one choice, for the platform parts and the host kernels together:
+
+- **Validated only** (recommended) offers a version once it has passed those
+  tests. Under **Platform versions**, each part names the newer versions it
+  holds back: not tested yet, or held back with the reason when one is known to
+  break something. A new installation starts here.
+- **Newest** offers each version as soon as it is published, one minor version
+  at a time, and says so when the list knows it breaks something. An
+  installation from before this setting keeps this until an administrator
+  changes it.
+
+**Choose separately for host kernels** gives the kernels a choice of their own.
+
+Until the list covers a part, every version of it is offered, and the card says
+so. Host kernels are validated on Ubuntu 26.04 only; on other systems kernel
+updates work as before. The **Host OS** section of each host shows its running
+kernel's status, and a host running a kernel the list marks as broken raises an
+alert. Offline, Homestead uses the copy of the list built into its release, and
+a list older than 30 days is marked out of date.
+
+Some broken versions have a workaround that Homestead applies itself, and the
+list names the first release that does. From that release on, the version
+counts as validated on a host once the workaround is in place there. The host
+shows **validated with Homestead's fix**, and the version can be installed.
+Kernel 7.0.0-43 on Ubuntu 26.04 breaks KubeVirt VMs unless the AppArmor
+setting `kernel.apparmor_restrict_unprivileged_unconfined` is 0. Homestead sets
+it on hosts that run VMs from 2.8.335 on, so from that release 7.0.0-43 counts
+as validated there. An earlier release still treats it as broken.
+
+A version that breaks only VMs counts as validated on a host that runs none.
+A host runs VMs when KubeVirt schedules VMs there. Such a host shows
+**validated: no VMs here**, raises no alert, and can install the version. A host
+whose VM status Homestead could not read counts as running VMs.
+
+On Ubuntu 26.04 with host kernels on **Validated only**, once the list
+has validated a kernel for that release:
+
+- Homestead holds the packages that bring in new kernels (`linux-generic` and
+  the other kernel meta packages), `apparmor` and `linux-firmware` with
+  `apt-mark hold`, so that unattended-upgrades and plain upgrades leave them.
+  A hold made by a person is left as it is.
+- A host update Homestead runs first installs the newest validated kernel by its
+  exact version. Earlier kernels stay installed as the fallback.
+- A host running a kernel the list marks as broken shows **Boot** with the newest
+  validated kernel it has, in its **Host OS** section. Homestead sets GRUB's
+  default to that kernel, then opens the host's normal restart review.
+
+Choosing **Newest** for host kernels lets go of the holds Homestead made.
 
 ## Homestead updates
 
@@ -139,6 +201,13 @@ the one on offer with a link to what's new, and each helper's image. **Update**
 opens the same reviewed rollout an app gets, helpers first and Homestead last;
 the page reconnects when Homestead is back. **Check now** asks the registries
 again. How updates are approved is set under **Updates**.
+
+**Install a release…** (admin) puts Homestead on a release you name, such as
+`2.8.334` or `2.8.334-dev.1`, through the same review. It is for when Homestead
+cannot offer the release itself - its release check failing, say. When the
+registry cannot be read either, the release is installed by its tag rather than
+an exact build: the cluster pulls it and checks it, and if the tag does not
+exist the new pod waits while the old one keeps serving.
 
 **Linked clusters** are listed below this one's parts, each with the version
 it runs and whether an update is waiting, asked through this Homestead's
@@ -204,8 +273,7 @@ and after the move, and what would wait.
 The apps and VMs that would move are placed - not those that stop anyway
 (pinned, on host-local storage, or using hardware only that host has), nor
 those set to wait for their host to come back. A StatefulSet's pod needs room
-only when the preview says it moves - when Longhorn's **Pods on a failed
-node** setting deletes it; one that waits until its pod is deleted, or
+only when the preview says it moves - when **Allow apps with storage to move off a failed host** is on; one that waits until its pod is deleted, or
 couldn't be checked, needs none, and the sentence says how many wait and how many
 couldn't be checked: *1 app waits until its pod is deleted and 1 app couldn't
 be checked; If this host goes down says why.* When StatefulSets couldn't be
@@ -252,9 +320,37 @@ after it has been seen working before (a new host finishing joining is not
   and the start are one step, so two that become due the same minute do not
   both start. The window is used whatever the image update policy, notify
   only included. The run can go on after the window closes: each move waits up
-  to ten minutes for its container to start. Apps Flux or Argo CD apply are
-  left out of it, since their next sync could move them back; move those by
-  hand, or in Git.
+  to ten minutes for its container to start.
+
+- **Automatically** - no window: the moves run by themselves once the host has
+  settled. See [below](#moving-back-automatically).
+
+Apps a tool applies: under **Spread by capacity**, the run also moves apps Flux
+applies, by restarting them. It writes no placement, so the scheduler picks the
+host, and a Flux sync keeps Homestead's restart mark. If one lands back where it
+was, the run stops and says so. If a sync does take the mark off, the app restarts
+a second time; Homestead notices within two hours of the restart, raises an alert
+and leaves Flux's apps out of moves back. Under Kubernetes' default and Hot spare,
+Flux's apps are left out. Apps Argo CD applies, and any with an *Updated elsewhere*
+mark, are always left out: nothing has tested a restart under Argo CD yet. Move
+those by hand, or in Git. A move by hand leaves a host preference on them that their
+syncs keep, until someone clears it in Edit, which restarts the app.
+
+An app a restart can't move stays where it is, with why: it prefers its own host,
+or a host other than the one that came back (a preference a person set is never
+touched; one Balance hosts left is cleared in the restart), reservations favour its
+host, the likely host has no copy of its volumes, it starts a new copy before
+stopping the old on a volume that attaches to one host, or it is paused or
+mid-rollout. On a cluster that has used Move or Balance hosts for a while, that can
+be about half of the apps Flux applies. Settings lists them; Balance hosts can still
+move them by hand.
+
+In a window or automatic run, whatever applies it, an app keeps a host preference
+someone set: it moves only by a restart, to a returned host it prefers, under Spread
+by capacity. An app whose volume has a copy still being rebuilt stays too. In the
+window, apps Flux applies wait for the next opening while a copy is rebuilt on the
+returned host or another host is away, and Settings says so; a run stops before a
+restart if a host leaves or the choice changes. Nothing in `flux-system` ever moves.
 
 In the window, an app is left where it is when a scheduled job (a CronJob)
 mounts its volume and is running, or runs while the rebalance may still be
@@ -268,7 +364,42 @@ where it is moves at the next opening.
 
 Only moves worth a restart are made, with the same checks as Balance hosts. A
 returned host is remembered until the rebalance finds nothing worth moving,
-and for a week at most; the alert clears then.
+and for a week at most; the alert clears then, and Balance hosts shows anything that
+could still move.
+
+### Moving back automatically
+
+The first move starts within about 20 minutes of a host's return: 15 steady, and
+up to 5 for the plan. It moves one container at a time, and the job shows in Jobs as
+*Rebalance N containers after host came back*. Nothing starts while:
+
+- a returned host has been Ready and not cordoned for under 15 minutes (a flap
+  starts the count again), or Longhorn is rebuilding a copy on it, or a copy on it
+  has failed on an attached, degraded volume;
+- Longhorn can't be read: the Settings health row shows the error;
+- any other host that has worked is away, however long ago it left; the alert
+  names it, and the returned host is forgotten after a week as above;
+- another job that moves or restarts apps or changes hosts is running, or the last
+  automatic run ended under 15 minutes ago;
+- the CPU and memory figures aren't current.
+
+Then each app stays where it is if it is **critical**, or its tier can't be read,
+until the next opening of the update window (with no days set, until you move it); if
+a scheduled job on its volume is running or runs within the run; if it moved
+automatically in the last 24 hours; or if a restart can't move it, as above. A
+restart may start on another host than planned, which counts as moved; starting again on its own host stops the run.
+
+Settings shows what it is waiting for, and the alert under *Hosts joining* says what
+is moving, what waits and what is left out. Once a look has passed all of this and
+finds nothing to move, that return is done: no more plans and no more runs for it, so
+a reboot doesn't turn into a week of rebalancing, and the alert clears. Settings keeps
+its list of apps left out for the week.
+
+**Stop rebalancing** in Jobs lets the current restart finish and moves nothing more.
+A stop, a failed run, or a run whose job has gone from Jobs stays stopped until an
+admin presses **Resume** here, or someone changes the choice. A run that ends because a host
+left, the choice changed or another job started isn't a stop: it goes on when things
+settle. To keep one app put, pin it, or give it an *Updated elsewhere* mark.
 
 ## Homestead's own health
 
@@ -342,6 +473,10 @@ took. Opening a console or a host shell writes one line when it ends.
   `"detail"` says for how long it was missing).
 - **The pod log always has every line**, for Loki, Vector or anything else that
   reads pod logs.
+- **Lines are in the order they were written, not the order the requests came
+  in:** a request's line is written after its answer is sent, and `at` is when
+  the line was written, so two requests a few milliseconds apart can appear
+  swapped.
 - **`audit.jsonl` on Homestead's data volume** keeps them across restarts: two
   files of 10 MiB at most (about 60,000 lines). **Settings › About › Audit log**
   turns that off (admin); the pod log keeps writing.
@@ -422,6 +557,26 @@ shareable (RWX) Longhorn class. On a migratable class (Harvester's default)
 Redundancy says so and offers **Move data**, which copies it to a shareable class
 and restarts Homestead once onto it.
 
+One copy of Homestead needs no shared volume, and is safer without one: a
+shared volume is served by a share-manager pod, which a restart without a drain
+can leave down, and Homestead with it. When Homestead's data is shared while one
+copy runs, or its only copy is not on the system disk, Redundancy says so and
+offers the move that fixes it. **Use a volume one host mounts** opens **Move
+data** with **Mounted by one host at a time** chosen, on the class the data is
+on now or another.
+
+A new k3s install keeps Homestead's data on `local-path`, on the system disk,
+even with Longhorn: Homestead then starts whatever state Longhorn is in. Once a
+second host can keep a Longhorn copy of it, Homestead moves its data to
+`longhorn-r2`, two copies on different hosts, by itself: the same move a person
+makes here, at a quiet moment with no jobs running and no OS update rollout. It
+is unavailable for about a minute while the data is copied and it restarts, and
+an alert says before and after what it did. The `local-path` volume is kept.
+A move that fails is said with its reason and tried again six hours later,
+three times at most. It moves only data it found on `local-path` while the
+cluster had one host, and only once: data a person puts on `local-path` later
+stays there.
+
 Homestead's data can also have more than one copy itself. On a one-host
 Longhorn cluster it keeps one. Once two hosts Longhorn stores on have room for
 another, Redundancy (and Cluster Health) says "Homestead's data has one copy;
@@ -482,6 +637,19 @@ publish to `<base>/control/#`. Homestead warns on the card until it signs in
 over TLS. **Turn off** removes the switches and buttons from Home Assistant
 and stops listening, and keeps what was picked for next time. The same
 actions are on the [API](API) for scripts.
+
+MQTT packets have a size limit: Homestead takes at most 64 KiB in one packet,
+far more than a command needs. A larger one is refused before it is read, the
+MQTT card shows its size, and Homestead reconnects after a pause that grows to
+5 minutes; saving the MQTT settings ends the pause. Set the broker's own limit
+too, alongside the ACL above. On Mosquitto 2.x, `max_packet_size 65536` limits
+the whole packet, so nothing larger reaches Homestead. `message_size_limit`
+limits only the payload (the topic comes on top), so with it pick a value a
+little under 64 KiB, such as 60000. If the card keeps showing a refused packet,
+a retained message on a `<base>/control/...` topic is the usual reason: the
+broker sends it again on every reconnect. Clear it on the broker (publish an
+empty retained message to that topic), then save the MQTT settings to
+reconnect at once.
 
 With [linked clusters](Linked-clusters), each Homestead has its own
 MQTT settings and controls only its own containers and VMs: picking a cluster

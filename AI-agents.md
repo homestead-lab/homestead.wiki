@@ -141,7 +141,7 @@ Tools come in three classes:
 | `preview_compose` | What a Docker Compose file would deploy, and its review, without deploying it | `containers:manage` | change |
 | `apply_compose` | Deploys a Compose file as preview_compose reviewed it | `containers:manage` | change |
 | `preview_edit_container` | What saving these settings (from get_container_settings, changed) would do: what restarts, and the capacity review | `containers:manage` | change |
-| `edit_container` | Saves a container's settings as preview_edit_container reviewed them: the same settings plus, inside settings, its capacity_token and confirm_capacity: true | `containers:manage` | change |
+| `edit_container` | Saves a container's settings as preview_edit_container reviewed them: the same settings plus, inside settings, its capacity_token and confirm_capacity: true. A save that deletes values stored in the app's Secret (the preview's secret_removed, except a renamed variable's old key) cannot be undone, so it never runs on the agent's call: it becomes a request a person approves in Homestead, which lists those values; confirm_secret_removed is ignored here. Such an edit that also needs an administrator is refused: it is made on the Edit page | `containers:manage` | change |
 | `scale_container` | Sets how many copies of a container run | `containers:manage` | change |
 | `preview_move_container` | Whether a container fits on another host, and its capacity_token for move_container | `containers:manage` | change |
 | `move_container` | Moves a container to another host as preview_move_container reviewed it | `containers:manage` | change |
@@ -150,13 +150,13 @@ Tools come in three classes:
 | `preview_undo_change` | What undoing a change from get_change_history would restore | `containers:manage` | change |
 | `undo_change` | Restores an app's settings from before a change, as preview_undo_change reviewed it | `containers:manage` | change |
 | `list_image_updates` | Which apps have a newer image, and how each is updated (automatically, in the window, or by hand) | `read` | read |
-| `update_container_image` | Updates an app to its newer image, after the capacity review | `containers:manage` | change |
+| `update_container_image` | Updates an app to its newer image, after the capacity review; the update policy has a person approve each install, so it waits as a request | `containers:manage` | change |
 | `rollback_container_image` | Puts an app back on the image it had before its last update, after the capacity review, as update_container_image | `containers:manage` | change |
 | `get_image_update_progress` | How an app's image update or rollback is going | `read` | read |
 | `set_image_update_mode` | How an app's image updates are made: settings with ns, name and mode, as list_image_updates shows the modes | `containers:manage` | change |
 | `set_managed_by` | Marks an app as updated by something else (Flux, Argo CD, a person) so Homestead offers no updates, or clears it with an empty by | `containers:manage` | change |
 | `set_primary_port` | The port the app's link opens; 0 to let Homestead choose | `containers:manage` | change |
-| `set_failover` | For many apps: items, each {ns, name, mode} with mode move, wait or default | `containers:manage` | change |
+| `set_failover` | For many apps: items, each {ns, name, mode} with mode move (15 seconds), slow (90 seconds), wait or default | `containers:manage` | change |
 | `set_container_groups` | The groups apps are shown in: settings as the Containers page sends them (items, each with ns, name and group; renamed_from, the old name, when renaming a group so its tier moves) | `containers:manage` | change |
 | `set_group_tier` | The tier the apps that follow a group take: group, and tier critical, normal, low or none. Only the tier is saved and nothing restarts; preview_priority_tiers then lists the apps that need a restart | `containers:manage` | change |
 | `set_container_logos` | Logos for many apps: items, each {ns, name, icon} with icon a URL or an App Store logo | `containers:manage` | change |
@@ -179,6 +179,7 @@ Tools come in three classes:
 | `save_schedule` | Creates or changes a scheduled job: name, image, command, schedule (cron, UTC) and suspend | `containers:manage` | change |
 | `run_schedule` | Runs a scheduled job once, now | `containers:manage` | change |
 | `delete_schedule` | Asks to delete a scheduled job | `containers:manage` | destructive |
+| `list_host_maintenance` | Each host's uptime and its maintenance: reason, start, end, and whether a person declared it | `read` | read |
 | `list_power_schedules` | When apps and VMs are stopped and started on a schedule | `read` | read |
 | `set_power_schedule` | When an app or VM stops and starts: settings as list_power_schedules shows one (kind, ns, name, stop, start, days) | `containers:manage` | change |
 
@@ -237,7 +238,7 @@ Tools come in three classes:
 | `trim_volume` | Gives a volume's freed space back to its disks | `storage:manage` | change |
 | `set_weekly_trim` | Asks to leave one volume out of the weekly trim, or to trim it weekly again | `storage:manage` | destructive |
 | `rebuild_volume` | Rebuilds missing copies of a detached volume now | `storage:manage` | change |
-| `preview_storage_rebalance` | Which volume copies would move to even out the disks; exclude: volumes to leave alone | `read` | read |
+| `preview_storage_rebalance` | Which volume copies would move to even out the disks; exclude: apps whose volumes are left alone, as namespace/app; follow: container moves as namespace/app:host | `read` | read |
 | `rebalance_storage` | Moves volume copies as preview_storage_rebalance planned: settings {moves, review_token, exclude} | `storage:manage` | change |
 | `preview_volume_copy_move` | Where a Longhorn volume's copies are, and which would move to disks with these tags (comma-separated), e.g. nvme | `read` | read |
 | `move_volume_copies` | Moves the copies as preview_volume_copy_move planned, while the volume stays in use: settings {volume, disk_tags, node_tags, review_token} | `storage:manage` | change |
@@ -302,6 +303,12 @@ agent follows it with `get_agent_request`.
   administrators, needs an administrator.
 - Changes that need an administrator (host access, privileged mode) are
   requests too.
+- An `edit_container` save that deletes values stored in the app's Secret is a
+  request too. The request lists those values by name (never a value): once
+  deleted, they cannot be restored. Approving reviews the edit again; if it
+  would then delete other values, nothing is saved and the agent can ask again.
+  Such an edit that also needs an administrator (host access, or an app only
+  an administrator may edit) is refused instead: it is made on the Edit page.
 - On approval Homestead **plans again as the approver** and runs only if the
   plan is unchanged. If the cluster moved on, the request ends as failed and the
   agent can ask again.
